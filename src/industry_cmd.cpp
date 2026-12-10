@@ -331,6 +331,21 @@ static IndustryDrawTileProc * const _industry_draw_tile_procs[5] = {
 };
 
 /** @copydoc DrawTileProc */
+static IsometricIndustryForm GetIsometricIndustryForm(IndustryType type)
+{
+	switch(type) {
+		case IT_COAL_MINE: case IT_IRON_MINE: case IT_COPPER_MINE: case IT_GOLD_MINE: case IT_DIAMOND_MINE: return IsometricIndustryForm::Mine;
+		case IT_POWER_STATION: case IT_STEEL_MILL: return IsometricIndustryForm::Power;
+		case IT_SAWMILL: case IT_FOREST: case IT_LUMBER_MILL: return IsometricIndustryForm::Timber;
+		case IT_OIL_REFINERY: case IT_OIL_WELL: return IsometricIndustryForm::Refinery;
+		case IT_FACTORY: case IT_FACTORY_2: case IT_PAPER_MILL: case IT_PRINTING_WORKS: case IT_FOOD_PROCESS: return IsometricIndustryForm::Factory;
+		case IT_FARM: case IT_FARM_2: case IT_FRUIT_PLANTATION: case IT_RUBBER_PLANTATION: return IsometricIndustryForm::Farm;
+		case IT_BANK_TEMP: case IT_BANK_TROPIC_ARCTIC: return IsometricIndustryForm::Civic;
+		case IT_WATER_SUPPLY: case IT_WATER_TOWER: return IsometricIndustryForm::Water;
+		default: return IsometricIndustryForm::Generic;
+	}
+}
+
 static void DrawTile_Industry(TileInfo *ti)
 {
 	IndustryGfx gfx = GetIndustryGfx(ti->tile);
@@ -383,7 +398,7 @@ static void DrawTile_Industry(TileInfo *ti)
 		if (GetIndustryGfx(ti->tile) < NEW_INDUSTRYTILEOFFSET && IsIndustryCompleted(ti->tile) &&
 			!indts->anim_state && dits->draw_proc == 0 && !IsTileOnWater(ti->tile) &&
 			!IsTransparencySet(TransparencyOption::Industries) &&
-			AddIsometricAsset(ti->x, ti->y, ti->z, *dits, IsometricAssetKind::Industry, static_cast<uint8_t>(gfx))) return;
+			AddIsometricAsset(ti->x, ti->y, ti->z, *dits, IsometricAssetKind::Industry, static_cast<uint8_t>(gfx), static_cast<uint8_t>(GetIsometricIndustryForm(ind->type)))) return;
 		AddSortableSpriteToDraw(image, SpriteLayoutPaletteTransform(image, dits->building.pal, GetColourPalette(ind->random_colour)),
 			*ti, *dits, IsTransparencySet(TransparencyOption::Industries));
 
