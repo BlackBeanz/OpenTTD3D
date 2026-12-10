@@ -138,6 +138,7 @@ struct TileSpriteToDraw {
 	bool mesh = false; ///< Procedural ground instead of a sprite; x/y are world coordinates.
 	uint8_t mesh_bits = 0;
 	uint8_t mesh_background = 0;
+	uint8_t mesh_reserved = 0; ///< Native reservation bits, for optional visual tint.
 	SpriteID image;
 	PaletteID pal;
 	const SubSprite *sub;           ///< only draw a rectangular part of the sprite
@@ -402,12 +403,13 @@ bool AddIsometricSurface(const TileInfo *ti, IsometricSurface surface)
 	return AddIsometricGround(ti, static_cast<uint8_t>(surface));
 }
 
-bool AddIsometricNetwork(const TileInfo *ti, IsometricSurface surface, uint8_t bits, uint8_t background)
+bool AddIsometricNetwork(const TileInfo *ti, IsometricSurface surface, uint8_t bits, uint8_t background, uint8_t reserved)
 {
 	if (!AddIsometricSurface(ti,surface)) return false;
 	auto &ground = _vd.tile_sprites_to_draw.back();
 	ground.mesh_bits = bits;
 	ground.mesh_background = background;
+	ground.mesh_reserved = reserved & bits;
 	return true;
 }
 
@@ -2476,8 +2478,11 @@ static void DrawIsometricGround(const TileSpriteToDraw &ground)
 								/* One world-unit rail height only at close zoom. The
 								 * track surface/collision model remains native. */
 								const int height=detail?1:0;
-								ribbon(p,q,-3,-2,height,12,MaterialSurface::Metal,detail);
-								ribbon(p,q,2,3,height,12,MaterialSurface::Metal,detail);
+								const bool reserved=(ground.mesh_reserved & (1u<<track))!=0;
+								const uint8_t colour=reserved?164:12;
+								const auto material=reserved?MaterialSurface::PaintedMetal:MaterialSurface::Metal;
+								ribbon(p,q,-3,-2,height,colour,material,detail);
+								ribbon(p,q,2,3,height,colour,material,detail);
 							}
 						}
 					}
