@@ -38,7 +38,7 @@ struct Rgb { uint8_t r,g,b; };
  * The existing world colour grade supplies the day/night exposure afterwards. */
 inline Rgb Shade(Rgb albedo, const IsometricMaterials::PbrTexel &texel, Vec normal, Vec tangent, Vec light, double sun)
 {
-	const Vec v = Normalize({1,1,1});
+	const Vec v = Normalize({1,1,2});
 	normal = Normalize(normal);
 	tangent = Normalize(tangent + normal*(-Dot(tangent,normal)));
 	const Vec bitangent = Normalize(Cross(normal,tangent));
