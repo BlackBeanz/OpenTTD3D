@@ -191,6 +191,7 @@ struct IsometricModel {
 	IsometricAssetKind kind;
 	uint8_t material;
 	uint8_t direction;
+	int depth_anchor;
 };
 
 /** Data structure storing rendering information */
@@ -224,6 +225,40 @@ bool IsometricMeshEnabled()
 	/* Read once; this is a client-side visual option, not simulation state. */
 	static const bool enabled = std::getenv("OPENTTD_CLASSIC_GRAPHICS") == nullptr;
 	return enabled;
+}
+
+/* A lower-looking mesh projection preserves native tile anchors. Static
+ * object heights gain 50% (up to 32 world units), while the native terrain,
+ * rails, bridges, vehicle motion and picking projection remain unchanged. */
+static constexpr int ISOMETRIC_NO_DEPTH_ANCHOR = -32768;
+static constexpr int ISOMETRIC_MAX_EXTRA_HEIGHT = 32;
+static bool IsometricDepthEnabled()
+{
+	static const bool classic = std::getenv("OPENTTD_CLASSIC_CAMERA") != nullptr;
+	return IsometricMeshEnabled() && !classic;
+}
+
+static int IsometricExtraHeight(int z, int anchor)
+{
+	if (anchor == ISOMETRIC_NO_DEPTH_ANCHOR || !IsometricDepthEnabled()) return 0;
+	return std::clamp((z - anchor + 1) / 2, 0, ISOMETRIC_MAX_EXTRA_HEIGHT);
+}
+
+static int IsometricDepthPadding()
+{
+	return IsometricDepthEnabled() ? ISOMETRIC_MAX_EXTRA_HEIGHT * ZOOM_BASE : 0;
+}
+
+static int IsometricModelAnchor(IsometricAssetKind kind, int origin_z, int bottom_z)
+{
+	switch (kind) {
+		case IsometricAssetKind::House:
+		case IsometricAssetKind::Tree:
+		case IsometricAssetKind::Industry: return bottom_z;
+		case IsometricAssetKind::DepotWall:
+		case IsometricAssetKind::DepotRoof: return origin_z;
+		default: return ISOMETRIC_NO_DEPTH_ANCHOR;
+	}
 }
 
 /* 48 half-hour visual phases, 30 native game days per visual day.
@@ -803,7 +838,7 @@ static void AddCombinedSprite(SpriteID image, PaletteID pal, int x, int y, int z
  * @param transparent if true, switch the palette between the provided palette and the transparent palette,
  * @param sub Only draw a part of the sprite.
  */
-void AddSortableSpriteToDraw(SpriteID image, PaletteID pal, int x, int y, int z, const SpriteBounds &bounds, bool transparent, const SubSprite *sub)
+void AddSortableSpriteToDraw(SpriteID image, PaletteID pal, int x, int y, int z, const SpriteBounds &bounds, bool transparent, const SubSprite *sub, int visual_top_padding)
 {
 	int32_t left, right, top, bottom;
 
@@ -834,7 +869,7 @@ void AddSortableSpriteToDraw(SpriteID image, PaletteID pal, int x, int y, int z,
 	if (image == SPR_EMPTY_BOUNDING_BOX) {
 		left = tmp_left = RemapCoords(x + bounds.extent.x, y, z).x;
 		right           = RemapCoords(x, y + bounds.extent.y, z).x + 1;
-		top  = tmp_top  = RemapCoords(x, y, z + bounds.extent.z).y;
+		top  = tmp_top  = RemapCoords(x, y, z + bounds.extent.z).y - visual_top_padding;
 		bottom          = RemapCoords(x + bounds.extent.x, y + bounds.extent.y, z).y + 1;
 	} else {
 		const Sprite *spr = GetSprite(image & SPRITE_MASK, SpriteType::Normal);
@@ -899,9 +934,11 @@ bool AddIsometricAsset(int x, int y, int z, const SpriteBounds &bounds, Isometri
 		const int sx = x + bounds.origin.x, sy = y + bounds.origin.y, sz = z + bounds.origin.z;
 		_vd.isometric_casters.push_back({sx, sy, sz, sx + bounds.extent.x, sy + bounds.extent.y, sz + bounds.extent.z});
 	}
+	const int anchor = IsometricModelAnchor(kind,z,z+bounds.origin.z);
+	const int extra = IsometricExtraHeight(z+bounds.origin.z+bounds.extent.z,anchor);
 	const size_t index = _vd.parent_sprites_to_draw.size();
-	AddSortableSpriteToDraw(SPR_EMPTY_BOUNDING_BOX, PAL_NONE, x, y, z, bounds);
-	if (_vd.parent_sprites_to_draw.size() != index) _vd.isometric_models.push_back({index, kind, material, direction});
+	AddSortableSpriteToDraw(SPR_EMPTY_BOUNDING_BOX, PAL_NONE, x, y, z, bounds,false,nullptr,extra*ZOOM_BASE);
+	if (_vd.parent_sprites_to_draw.size() != index) _vd.isometric_models.push_back({index, kind, material, direction, anchor});
 	/* A clipped model is also handled: do not enqueue its fallback sprite. */
 	return true;
 }
@@ -1417,6 +1454,7 @@ static void ViewportAddLandscape()
 	int right_column = (upper_right.y - upper_right.x) / (int)TILE_SIZE + 2;
 
 	int potential_bridge_height = ZOOM_BASE * TILE_HEIGHT * _settings_game.construction.max_bridge_height + shadow_pad;
+	const int visible_building_extent = MAX_TILE_EXTENT_TOP + IsometricDepthPadding();
 
 	/* Rows overlap with neighbouring rows by a half tile.
 	 * The first row that could possibly be visible is the row above upper_left (if it is at height 0).
@@ -1471,22 +1509,22 @@ static void ViewportAddLandscape()
 
 			if (tile_type != TileType::Void) {
 				/* Is tile with buildings visible? */
-				if (min_visible_height < MAX_TILE_EXTENT_TOP) tile_visible = true;
+				if (min_visible_height < visible_building_extent) tile_visible = true;
 
 				if (IsBridgeAbove(_cur_ti.tile)) {
 					/* Is the bridge visible? */
 					TileIndex bridge_tile = GetNorthernBridgeEnd(_cur_ti.tile);
 					int bridge_height = ZOOM_BASE * (GetBridgePixelHeight(bridge_tile) - TilePixelHeight(_cur_ti.tile));
-					if (min_visible_height < bridge_height + MAX_TILE_EXTENT_TOP) tile_visible = true;
+					if (min_visible_height < bridge_height + visible_building_extent) tile_visible = true;
 				}
 
 				/* Would a higher bridge on a more southern tile be visible?
 				 * If yes, we need to loop over more rows to possibly find one. */
-				if (min_visible_height < potential_bridge_height + MAX_TILE_EXTENT_TOP) last_row = false;
+				if (min_visible_height < potential_bridge_height + visible_building_extent) last_row = false;
 			} else {
 				/* Outside of map. If we are on the north border of the map, there may still be a bridge visible,
 				 * so we need to loop over more rows to possibly find one. */
-				if ((tilecoord.x <= 0 || tilecoord.y <= 0) && min_visible_height < potential_bridge_height + MAX_TILE_EXTENT_TOP) last_row = false;
+				if ((tilecoord.x <= 0 || tilecoord.y <= 0) && min_visible_height < potential_bridge_height + visible_building_extent) last_row = false;
 			}
 
 			if (tile_visible) {
@@ -1917,7 +1955,12 @@ struct PendingMeshFace {
 	std::array<MeshVertex,4> points{};
 	uint8_t count,colour;
 	MaterialSurface surface;
+	uint32_t group;
+	bool model;
 };
+static int _mesh_depth_anchor=ISOMETRIC_NO_DEPTH_ANCHOR;
+static uint32_t _mesh_group=0;
+static bool _mesh_in_model=false;
 static std::vector<PendingMeshFace> _pending_mesh_faces;
 static bool _isometric_gpu_failed=false;
 
@@ -2000,9 +2043,11 @@ static void FlushIsometricGpu()
 }
 
 template <size_t N>
-static void DrawMeshFace(const std::array<MeshVertex,N> &vertices,uint8_t colour,MaterialSurface surface=MaterialSurface::Solid)
+static void DrawMeshFace(const std::array<MeshVertex,N> &original,uint8_t colour,MaterialSurface surface=MaterialSurface::Solid)
 {
 	static_assert(N==3 || N==4);
+	auto vertices=original;
+	for (auto &v:vertices) v.z+=IsometricExtraHeight(v.z,_mesh_depth_anchor);
 	if (!IsometricGpuEnabled()) {
 		FlushIsometricGpu();
 		DrawMeshFaceCPU(vertices,colour,surface);
@@ -2013,6 +2058,8 @@ static void DrawMeshFace(const std::array<MeshVertex,N> &vertices,uint8_t colour
 	PendingMeshFace face{};
 	std::copy(vertices.begin(),vertices.end(),face.points.begin());
 	face.count=N;face.colour=colour;face.surface=surface;
+	face.group=_mesh_in_model?_mesh_group:++_mesh_group;
+	face.model=_mesh_in_model;
 	_pending_mesh_faces.push_back(face);
 }
 
@@ -2150,6 +2197,9 @@ static void DrawMeshBox(int x0, int y0, int z0, int x1, int y1, int z1, uint8_t 
 
 static void DrawIsometricModel(const ParentSpriteToDraw &ps, const IsometricModel &model)
 {
+	++_mesh_group;
+	AutoRestoreBackup depth_anchor(_mesh_depth_anchor,model.depth_anchor);
+	AutoRestoreBackup in_model(_mesh_in_model,true);
 	const int x0 = ps.xmin, x1 = ps.xmax + 1;
 	const int y0 = ps.ymin, y1 = ps.ymax + 1;
 	const int z0 = ps.zmin, z1 = ps.zmax + 1;
@@ -2607,6 +2657,7 @@ static void ViewportDrawStrings(ZoomLevel zoom, const StringSpriteToDrawVector *
 void ViewportDoDraw(const Viewport &vp, int left, int top, int right, int bottom)
 {
 	_vd.dpi.zoom = vp.zoom;
+	_mesh_group=0;
 	int mask = ScaleByZoom(-1, vp.zoom);
 
 	_vd.combine_sprites = SpriteCombineMode::None;
@@ -2933,7 +2984,7 @@ void MarkTileDirtyByTile(TileIndex tile, int bridge_level_offset, int tile_heigh
 	const int pad = IsometricShadowsEnabled(ZoomLevel::Normal) ? SHADOW_PADDING : 0;
 	MarkAllViewportsDirty(
 			pt.x - MAX_TILE_EXTENT_LEFT - pad,
-			pt.y - MAX_TILE_EXTENT_TOP - ZOOM_BASE * TILE_HEIGHT * bridge_level_offset - pad,
+			pt.y - MAX_TILE_EXTENT_TOP - IsometricDepthPadding() - ZOOM_BASE * TILE_HEIGHT * bridge_level_offset - pad,
 			pt.x + MAX_TILE_EXTENT_RIGHT + pad,
 			pt.y + MAX_TILE_EXTENT_BOTTOM + pad);
 }
