@@ -202,3 +202,53 @@ tree removal, shadows, mouse tile selection and mixed sprites. Compare
 same save/zoom with classic, default and deep camera; compare cache on/off
 with static lighting and a repeated redraw, then with moving vehicles
 and active day/night.
+
+
+## Phase 7 — detailed scenery, architectural meshes and terrain materials
+
+Close-range procedural models use chamfered cross sections and multi-part
+geometry. Tree models vary by native species family, with tiered conifer
+crowns and fuller broadleaf crowns. Houses have larger windows, plinths,
+doors, facade bands and roof variation. Industries include bevelled
+chimneys, sawtooth skylight roofs and metal rooftop volumes. Original road
+and rail vehicles gain cab/body and glazing detail. Existing authoritative
+sprite bounds, simulation position and company colours are preserved.
+The simpler forms remain at distant zoom.
+
+Flat clear terrain gains deterministic rocks, sparse grass clumps and raised
+crop rows. Rock/grass geometry participates in the native parent sorter,
+so the ground shadow pass does not darken the rock itself. The placement
+hash does not use gameplay RNG and creates no game objects. Non-planar
+terrain uses an extra centre vertex when neither corner diagonal matches
+native centre height; corner heights and native tile edges remain exact.
+Decorations are limited to appropriate flat clear ground; no visual-only
+terrain change affects collision, terraforming or construction.
+
+Terrain UVs share tile-space coordinates across triangles and natural
+materials repeat across two tiles. Architectural textures use world-scale
+horizontal/vertical projection instead of arbitrary first-edge mapping.
+CPU and GPU derive the tangent from the same UV gradients. Small RGB CPU
+batches now use a 16×16 filtered mip of the selected 64/128 material maps
+instead of the previous unrelated 8×8 PBR patterns, reducing appearance
+changes between CPU and GPU runs. Indexed output retains its legacy
+texture fallback. GPU sampling is trilinear; CPU remains nearest-mip, so
+the two paths are not pixel-identical.
+
+Projected shadows now approximate crown/trunk, roof ridge and rock shapes,
+rather than every object using a box silhouette. They are still convex
+ground-projected software silhouettes, not full geometry shadow maps;
+internal architectural details do not yet cast independent GPU shadows.
+
+Optional launch controls:
+- `OPENTTD_SIMPLE_MODELS=1`: previous simpler geometry.
+- `OPENTTD_NO_TERRAIN_DETAILS=1`: omit decorative terrain geometry.
+- `OPENTTD_TEXTURE_128=1`: highest existing material resolution.
+- Earlier GPU, lighting and fallback controls remain unchanged.
+
+Validation: source integration and independent UV continuity, ring footprint
+and hull capacity checks passed. Full Windows compilation, GPU execution
+and visual/performance comparisons are pending. Check roofs/windows,
+trees at tile boundaries, rocky terrain, farm rows/fences, slope seams,
+road/rail construction selection, moving vehicles, CPU/GPU material
+transitions and shadows at different times. Compare close/normal zoom FPS
+with detailed models enabled and disabled.
