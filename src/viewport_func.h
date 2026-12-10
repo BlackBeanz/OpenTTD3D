@@ -52,6 +52,7 @@ void OffsetGroundSprite(int x, int y);
 
 /** Fixed-isometric procedural mesh viewport (client-side only). */
 bool IsometricMeshEnabled();
+void UpdateIsometricLighting();
 bool AddIsometricGround(const struct TileInfo *ti, uint8_t density);
 bool AddIsometricModel(int x, int y, int z, const SpriteBounds &bounds, bool tree, uint8_t material = 0);
 
