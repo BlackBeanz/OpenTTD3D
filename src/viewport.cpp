@@ -205,6 +205,7 @@ struct ViewportDrawer {
 	TileSpriteToDrawVector tile_sprites_to_draw;
 	std::vector<IsometricModel> isometric_models;
 	std::vector<IsometricCaster> isometric_casters;
+	std::vector<Coord3D<int>> isometric_lamps;
 	ParentSpriteToDrawVector parent_sprites_to_draw;
 	ParentSpriteToSortVector parent_sprites_to_sort; ///< Parent sprite pointer array used for sorting
 	ChildScreenSpriteToDrawVector child_screen_sprites_to_draw;
@@ -971,6 +972,7 @@ bool AddIsometricModel(int x, int y, int z, const SpriteBounds &bounds, bool tre
 bool AddIsometricAsset(int x, int y, int z, const SpriteBounds &bounds, IsometricAssetKind kind, uint8_t material, uint8_t direction)
 {
 	if (!IsometricMeshEnabled() || _vd.combine_sprites != SpriteCombineMode::None || bounds.extent.x == 0 || bounds.extent.y == 0 || bounds.extent.z == 0) return false;
+	if(kind==IsometricAssetKind::StreetLamp && IsometricNightLightsEnabled())_vd.isometric_lamps.push_back({x+bounds.origin.x,y+bounds.origin.y,z+bounds.origin.z});
 	/* Moving casters need a separate expanded vehicle dirty-region path. */
 	if ((kind <= IsometricAssetKind::Industry || kind == IsometricAssetKind::DepotWall ||
 		(kind==IsometricAssetKind::TerrainRock && bounds.extent.z>=2)) && IsometricShadowsEnabled(_vd.dpi.zoom)) {
@@ -2805,6 +2807,47 @@ static void DrawIsometricShadows()
 	}
 }
 
+/** Bounded ground-space light pools. Run after the shadow pass, before
+ * sorted objects, so a car or building can occlude the illuminated ground.
+ * Native RGB spans also clear the palette animation tags for changed pixels. */
+static void DrawIsometricLampPools()
+{
+	if(_vd.isometric_lamps.empty() || !IsometricNightLightsEnabled())return;
+	auto *blitter=BlitterFactory::GetCurrentBlitter();
+	if(blitter->GetScreenDepth()!=32)return;
+	const ZoomLevel zoom=_cur_dpi->zoom;
+	const int width=UnScaleByZoom(_cur_dpi->width,zoom),height=UnScaleByZoom(_cur_dpi->height,zoom);
+	const int rx=std::max(1,UnScaleByZoom(12*ZOOM_BASE,zoom));
+	const int ry=std::max(1,rx/2);
+	if(width<=0 || height<=0)return;
+	const int left=UnScaleByZoom(_cur_dpi->left,zoom),top=UnScaleByZoom(_cur_dpi->top,zoom);
+	const double strength=std::clamp((0.12-GetIsometricLighting().sunlight)*2.5,0.0,1.0);
+	std::vector<Colour> row;
+	row.reserve(2*rx+1);
+	for(const auto &lamp:_vd.isometric_lamps) {
+		const Point p=RemapCoords(lamp.x,lamp.y,lamp.z);
+		const int cx=UnScaleByZoom(p.x,zoom)-left,cy=UnScaleByZoom(p.y,zoom)-top;
+		for(int y=std::max(0,cy-ry);y<std::min(height,cy+ry+1);++y) {
+			const double v=double(y-cy)/ry;
+			const int radius=static_cast<int>(std::floor(rx*std::sqrt(std::max(0.0,1-v*v))));
+			const int a=std::max(0,cx-radius),b=std::min(width,cx+radius+1);
+			if(b<=a)continue;
+			void *dst=blitter->MoveTo(_cur_dpi->dst_ptr,a,y);
+			const auto *src=static_cast<const Colour *>(dst);
+			row.clear();
+			for(int x=a;x<b;++x) {
+				const double u=double(x-cx)/rx;
+				const double t=std::max(0.0,1-u*u-v*v);
+				const double s=t*t*strength;
+				const Colour old=src[x-a];
+				auto add=[&](uint8_t ch,int amount){return static_cast<uint8_t>(std::min(255,int(ch)+static_cast<int>(amount*s)));};
+				row.emplace_back(add(old.r,132),add(old.g,103),add(old.b,30));
+			}
+			blitter->CopyMaterialSpan(dst,row.data(),b-a);
+		}
+	}
+}
+
 /** Colour-grade only the world buffer; labels and overlays are drawn later. */
 static void ApplyIsometricWorldLighting()
 {
@@ -3095,6 +3138,7 @@ void ViewportDoDraw(const Viewport &vp, int left, int top, int right, int bottom
 	if (!_vd.tile_sprites_to_draw.empty()) ViewportDrawTileSprites(&_vd.tile_sprites_to_draw);
 	FlushIsometricGpu();
 	DrawIsometricShadows();
+	DrawIsometricLampPools();
 
 	for (auto &psd : _vd.parent_sprites_to_draw) {
 		_vd.parent_sprites_to_sort.push_back(&psd);
@@ -3133,6 +3177,7 @@ void ViewportDoDraw(const Viewport &vp, int left, int top, int right, int bottom
 	_vd.tile_sprites_to_draw.clear();
 	_vd.isometric_models.clear();
 	_vd.isometric_casters.clear();
+	_vd.isometric_lamps.clear();
 	_vd.parent_sprites_to_draw.clear();
 	_vd.parent_sprites_to_sort.clear();
 	_vd.child_screen_sprites_to_draw.clear();
