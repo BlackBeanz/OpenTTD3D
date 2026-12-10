@@ -992,12 +992,32 @@ void DrawWaterClassGround(const TileInfo *ti)
 static void DrawTile_Water(TileInfo *ti)
 {
 	switch (GetWaterTileType(ti->tile)) {
-		case WaterTileType::Clear:
-			DrawWaterClassGround(ti);
+		case WaterTileType::Clear: {
+			bool mesh = false;
+			if (ti->tileh == SLOPE_FLAT) {
+				switch (GetWaterClass(ti->tile)) {
+					case WaterClass::Sea: mesh = AddIsometricSurface(ti,IsometricSurface::Sea); break;
+					case WaterClass::Canal:
+						if (GetCanalSprite(CanalFeature::LockWaterSlope,ti->tile) == 0) {
+							mesh = AddIsometricSurface(ti,IsometricSurface::Canal);
+							if (mesh) DrawWaterEdges(true,0,ti->tile);
+						}
+						break;
+					case WaterClass::River:
+						if (GetCanalSprite(CanalFeature::RiverSlope,ti->tile) == 0) {
+							mesh = AddIsometricSurface(ti,IsometricSurface::River);
+							if (mesh) DrawWaterEdges(false,0,ti->tile);
+						}
+						break;
+					default: break;
+				}
+			}
+			if (!mesh) DrawWaterClassGround(ti);
 			/* A plain water tile can be traversed in any direction, so setting blocked pillars here would mean all bridges
 			 * with edges would have no pillars above water. Instead prefer current behaviour of ships passing through. */
 			DrawBridgeMiddle(ti, {});
 			break;
+		}
 
 		case WaterTileType::Coast: {
 			DrawShoreTile(ti->tileh);
