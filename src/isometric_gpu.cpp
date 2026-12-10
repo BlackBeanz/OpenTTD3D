@@ -41,6 +41,7 @@ struct Input {
 	float3 n : NORMAL;
 	float3 t : TANGENT;
 	float3 material : TEXCOORD1;
+	float depth : TEXCOORD2;
 };
 struct Vertex {
 	float4 p : SV_POSITION;
@@ -52,7 +53,7 @@ struct Vertex {
 Vertex VS(Input i) {
 	Vertex o;
 	float2 q=(i.p-region.xy)/region.zw;
-	o.p=float4(q.x*2-1,1-q.y*2,0.5,1);
+	o.p=float4(q.x*2-1,1-q.y*2,i.depth,1);
 	o.uv=i.uv; o.n=i.n; o.t=i.t; o.material=i.material;
 	return o;
 }
@@ -110,6 +111,9 @@ class MeshDevice {
 	ComPtr<ID3D11PixelShader> ps;
 	ComPtr<ID3D11InputLayout> layout;
 	ComPtr<ID3D11RasterizerState> raster;
+	ComPtr<ID3D11DepthStencilState> depth_state;
+	ComPtr<ID3D11Texture2D> depth_texture;
+	ComPtr<ID3D11DepthStencilView> depth_view;
 	ComPtr<ID3D11SamplerState> sampler;
 	ComPtr<ID3D11Buffer> vb, constants;
 	ComPtr<ID3D11Texture2D> palette_texture, target, staging;
@@ -200,12 +204,15 @@ class MeshDevice {
 			{"TEXCOORD",0,DXGI_FORMAT_R32G32_FLOAT,0,8,D3D11_INPUT_PER_VERTEX_DATA,0},
 			{"NORMAL",0,DXGI_FORMAT_R32G32B32_FLOAT,0,16,D3D11_INPUT_PER_VERTEX_DATA,0},
 			{"TANGENT",0,DXGI_FORMAT_R32G32B32_FLOAT,0,28,D3D11_INPUT_PER_VERTEX_DATA,0},
-			{"TEXCOORD",1,DXGI_FORMAT_R32G32B32_FLOAT,0,40,D3D11_INPUT_PER_VERTEX_DATA,0}
+			{"TEXCOORD",1,DXGI_FORMAT_R32G32B32_FLOAT,0,40,D3D11_INPUT_PER_VERTEX_DATA,0},
+			{"TEXCOORD",2,DXGI_FORMAT_R32_FLOAT,0,52,D3D11_INPUT_PER_VERTEX_DATA,0}
 		};
-		static_assert(sizeof(IsometricGpuVertex)==52);
-		if (FAILED(dev->CreateInputLayout(elements,5,vcode->GetBufferPointer(),vcode->GetBufferSize(),&layout))) return false;
+		static_assert(sizeof(IsometricGpuVertex)==56);
+		if (FAILED(dev->CreateInputLayout(elements,6,vcode->GetBufferPointer(),vcode->GetBufferSize(),&layout))) return false;
 		D3D11_RASTERIZER_DESC rd{};rd.FillMode=D3D11_FILL_SOLID;rd.CullMode=D3D11_CULL_NONE;rd.DepthClipEnable=TRUE;
 		if (FAILED(dev->CreateRasterizerState(&rd,&raster))) return false;
+		D3D11_DEPTH_STENCIL_DESC ds{};ds.DepthEnable=TRUE;ds.DepthWriteMask=D3D11_DEPTH_WRITE_MASK_ALL;ds.DepthFunc=D3D11_COMPARISON_LESS_EQUAL;
+		if (FAILED(dev->CreateDepthStencilState(&ds,&depth_state))) return false;
 		D3D11_BUFFER_DESC cb{};cb.ByteWidth=sizeof(Frame);cb.Usage=D3D11_USAGE_DEFAULT;cb.BindFlags=D3D11_BIND_CONSTANT_BUFFER;
 		if (FAILED(dev->CreateBuffer(&cb,nullptr,&constants))) return false;
 		if (!Texture(256,1,DXGI_FORMAT_R32G32B32A32_FLOAT,nullptr,0,palette_texture,palette_view) || !CreateDetailMaps()) return false;
@@ -223,8 +230,8 @@ class MeshDevice {
 			if (FAILED(dev->CreateBuffer(&d,nullptr,&vb))) return false;
 			capacity=std::max<UINT>(count,4096);
 		}
-		if (w<=width && h<=height && target && staging && rtv) return true;
-		width=height=0;rtv.Reset();target.Reset();staging.Reset();
+		if (w<=width && h<=height && target && staging && rtv && depth_view) return true;
+		width=height=0;rtv.Reset();target.Reset();staging.Reset();depth_view.Reset();depth_texture.Reset();
 		/* Bucket dimensions so pans do not recreate resources each time. */
 		const UINT tw=(w+127)&~127u, th=(h+127)&~127u;
 		D3D11_TEXTURE2D_DESC d{};d.Width=tw;d.Height=th;d.MipLevels=1;d.ArraySize=1;
@@ -233,6 +240,8 @@ class MeshDevice {
 				FAILED(dev->CreateRenderTargetView(target.Get(),nullptr,&rtv))) return false;
 		d.Usage=D3D11_USAGE_STAGING;d.BindFlags=0;d.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
 		if (FAILED(dev->CreateTexture2D(&d,nullptr,&staging))) return false;
+		d.Format=DXGI_FORMAT_D32_FLOAT;d.Usage=D3D11_USAGE_DEFAULT;d.CPUAccessFlags=0;d.BindFlags=D3D11_BIND_DEPTH_STENCIL;
+		if(FAILED(dev->CreateTexture2D(&d,nullptr,&depth_texture)) || FAILED(dev->CreateDepthStencilView(depth_texture.Get(),nullptr,&depth_view)))return false;
 		width=tw;height=th;return true;
 	}
 
@@ -263,7 +272,9 @@ public:
 		ctx->UpdateSubresource(constants.Get(),0,nullptr,&frame,0,0);
 		const float clear[4]{};
 		ctx->ClearRenderTargetView(rtv.Get(),clear);
-		ID3D11RenderTargetView *view=rtv.Get();ctx->OMSetRenderTargets(1,&view,nullptr);
+		ctx->ClearDepthStencilView(depth_view.Get(),D3D11_CLEAR_DEPTH,1.f,0);
+		ID3D11RenderTargetView *view=rtv.Get();ctx->OMSetRenderTargets(1,&view,depth_view.Get());
+		ctx->OMSetDepthStencilState(depth_state.Get(),0);
 		D3D11_VIEWPORT vp{0,0,float(w),float(h),0,1};ctx->RSSetViewports(1,&vp);ctx->RSSetState(raster.Get());
 		const UINT stride=sizeof(IsometricGpuVertex),offset=0;ID3D11Buffer *buffer=vb.Get(),*cb=constants.Get();
 		ctx->IASetInputLayout(layout.Get());ctx->IASetVertexBuffers(0,1,&buffer,&stride,&offset);ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
