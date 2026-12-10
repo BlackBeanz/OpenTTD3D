@@ -2000,7 +2000,28 @@ static void FlushIsometricGpu()
 		dp.width=UnScaleByZoom(dp.width,zoom);
 		dp.height=UnScaleByZoom(dp.height,zoom);
 		dp.zoom=ZoomLevel::Min;
-		for (const auto &face:_pending_mesh_faces) {
+		/* A later native painter group always wins. Inside each model, use
+		 * real camera-facing world depth rather than face emission order.
+		 * Ground decals get their own group; mixed sprite ordering is unchanged. */
+		const uint32_t first=_pending_mesh_faces.front().group;
+		const uint32_t last=_pending_mesh_faces.back().group;
+		const double range=double(last-first)+2.0;
+		auto view_depth=[](const MeshVertex &v){return double(v.x)+v.y+2.0*v.z;};
+		size_t group_end=0;
+		double near_depth=0,far_depth=0;
+		for (size_t fi=0;fi<count;++fi) {
+			const auto &face=_pending_mesh_faces[fi];
+			if(fi==group_end) {
+				group_end=fi;
+				near_depth=far_depth=view_depth(face.points[0]);
+				while(group_end<count && _pending_mesh_faces[group_end].group==face.group) {
+					const auto &g=_pending_mesh_faces[group_end++];
+					for(size_t j=0;j<g.count;++j) {
+						const double z=view_depth(g.points[j]);
+						near_depth=std::max(near_depth,z);far_depth=std::min(far_depth,z);
+					}
+				}
+			}
 			using namespace IsometricPbr;
 			auto edge=[&](size_t i)->Vec {
 				return {double(face.points[i].x-face.points[0].x),double(face.points[i].y-face.points[0].y),double(face.points[i].z-face.points[0].z)};
@@ -2010,9 +2031,12 @@ static void FlushIsometricGpu()
 			auto push=[&](int i,float u,float v) {
 				const auto &p=face.points[i];
 				const Point xy=RemapCoords(p.x,p.y,p.z);
+				const double local=face.model && near_depth>far_depth ?
+					0.15+0.7*(view_depth(p)-far_depth)/(near_depth-far_depth):0.5;
+				const float depth=float(1.0-(double(face.group-first)+local)/range);
 				vertices.push_back({float(UnScaleByZoom(xy.x,zoom)-dp.left),float(UnScaleByZoom(xy.y,zoom)-dp.top),u,v,
 					float(n.x),float(n.y),float(n.z),float(t.x),float(t.y),float(t.z),
-					float(face.colour),float(static_cast<uint8_t>(face.surface)),mode});
+					float(face.colour),float(static_cast<uint8_t>(face.surface)),mode,depth});
 			};
 			push(0,0,0);push(1,1,0);push(2,face.count==4?1.f:.5f,1);
 			if (face.count==4) { push(0,0,0);push(2,1,1);push(3,0,1); }
