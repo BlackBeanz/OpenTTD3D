@@ -267,8 +267,8 @@ void GfxFillPolygon(std::span<const Point> shape, const std::variant<PixelColour
 			/* Check clipping. */
 			const int x1 = std::max(0, intersections[i - 1]);
 			const int x2 = std::min(intersections[i], dpi->width);
-			if (x2 < 0) continue;
-			if (x1 >= dpi->width) continue;
+			/* Degenerate or fully clipped spans must not reach the blitter. */
+			if (x2 <= x1) continue;
 
 			/* Fill line y from x1 to x2. */
 			void *dst = blitter->MoveTo(dpi->dst_ptr, x1, y);
