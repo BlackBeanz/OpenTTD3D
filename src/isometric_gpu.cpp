@@ -13,6 +13,8 @@
 #include "debug.h"
 #include <cstdlib>
 #include <cstring>
+#include <bit>
+#include <vector>
 #include <windows.h>
 #include <wrl/client.h>
 #include <d3d11.h>
@@ -121,6 +123,52 @@ class MeshDevice {
 	ComPtr<ID3D11RenderTargetView> rtv;
 	UINT capacity=0, width=0, height=0;
 	bool tried=false, ready=false;
+
+	/* Exact bounded cache of completed GPU batches. Camera translations can
+	 * reuse a batch when local geometry, lighting, clip and palette agree.
+	 * This is not a persistent world mesh or a direct presentation path. */
+	struct CachedBatch {
+		uint64_t hash=0;
+		UINT w=0,h=0;
+		int phase=0;
+		std::array<uint32_t,256> colours{};
+		std::vector<IsometricGpuVertex> verts;
+		std::vector<Colour> pixels;
+		size_t Bytes() const { return verts.size()*sizeof(IsometricGpuVertex)+pixels.size()*sizeof(Colour)+sizeof(CachedBatch); }
+	};
+	static constexpr size_t CACHE_LIMIT=48u*1024u*1024u;
+	static constexpr size_t CACHE_ENTRIES=24;
+	std::vector<CachedBatch> cache;
+	std::vector<IsometricGpuVertex> normalized;
+	size_t cache_bytes=0;
+	uint64_t cache_hits=0,cache_misses=0;
+
+	static uint64_t HashWord(uint64_t h,uint32_t value)
+	{
+		return (h^value)*1099511628211ull;
+	}
+
+	static void Composite(const DrawPixelInfo &dpi,int x0,int y0,UINT w,UINT h,const void *pixels,size_t pitch)
+	{
+		auto *blitter=BlitterFactory::GetCurrentBlitter();
+		for (UINT y=0;y<h;++y) {
+			const auto *row=reinterpret_cast<const Colour *>(static_cast<const uint8_t *>(pixels)+y*pitch);
+			UINT x=0;
+			while (x<w) {
+				while (x<w && row[x].a==0) ++x;
+				const UINT start=x;
+				while (x<w && row[x].a!=0) ++x;
+				if (x>start) blitter->CopyMaterialSpan(blitter->MoveTo(dpi.dst_ptr,x0+start,y0+y),row+start,x-start);
+			}
+		}
+	}
+
+	void ReportCache()
+	{
+		static const bool stats=std::getenv("OPENTTD_GPU_STATS")!=nullptr;
+		if(stats && (cache_hits+cache_misses)%120==0)
+			Debug(Facility::Driver,Severity::Error,"Isometric GPU cache: hits={} misses={} entries={} KiB={}",cache_hits,cache_misses,cache.size(),cache_bytes/1024);
+	}
 
 	bool Texture(UINT w,UINT h,DXGI_FORMAT format,const void *data,UINT pitch,
 			ComPtr<ID3D11Texture2D> &texture,ComPtr<ID3D11ShaderResourceView> &view)
@@ -259,7 +307,35 @@ public:
 		const int y1=std::clamp(static_cast<int>(std::ceil(maxy)),0,dpi.height);
 		if (x1<=x0 || y1<=y0) return true;
 		const UINT w=x1-x0,h=y1-y0;
-		if (w>8192 || h>8192 || !Init() || !Resources(w,h,static_cast<UINT>(verts.size()))) return false;
+		if (w>8192 || h>8192 || !Init()) return false;
+		static const bool cache_disabled=std::getenv("OPENTTD_NO_GPU_CACHE")!=nullptr;
+		const size_t estimated=verts.size_bytes()+size_t(w)*h*sizeof(Colour)+sizeof(CachedBatch);
+		const bool cacheable=!cache_disabled && estimated<=CACHE_LIMIT/3;
+		std::array<uint32_t,256> used_colours{};
+		uint64_t hash=1469598103934665603ull;
+		if(cacheable) {
+			normalized.assign(verts.begin(),verts.end());
+			hash=HashWord(HashWord(HashWord(hash,w),h),static_cast<uint32_t>(phase));
+			for(auto &v:normalized) {
+				v.x-=float(x0);v.y-=float(y0);
+				used_colours[static_cast<size_t>(v.palette)]=_cur_palette.palette[static_cast<size_t>(v.palette)].data;
+				const auto words=std::bit_cast<std::array<uint32_t,14>>(v);
+				for(uint32_t word:words)hash=HashWord(hash,word);
+			}
+			for(uint32_t colour:used_colours)hash=HashWord(hash,colour);
+			for(size_t i=0;i<cache.size();++i) {
+				const auto &e=cache[i];
+				if(e.hash!=hash || e.w!=w || e.h!=h || e.phase!=phase || e.colours!=used_colours ||
+						e.verts.size()!=normalized.size() || std::memcmp(e.verts.data(),normalized.data(),verts.size_bytes())!=0)continue;
+				Composite(dpi,x0,y0,w,h,e.pixels.data(),size_t(w)*sizeof(Colour));
+				/* Move accessed entry to the newest end. */
+				std::rotate(cache.begin()+i,cache.begin()+i+1,cache.end());
+				++cache_hits;ReportCache();
+				return true;
+			}
+			++cache_misses;
+		}
+		if(!Resources(w,h,static_cast<UINT>(verts.size())))return false;
 		D3D11_MAPPED_SUBRESOURCE mapped{};
 		if (FAILED(ctx->Map(vb.Get(),0,D3D11_MAP_WRITE_DISCARD,0,&mapped))) return false;
 		std::memcpy(mapped.pData,verts.data(),verts.size_bytes());ctx->Unmap(vb.Get(),0);
@@ -288,19 +364,21 @@ public:
 		const D3D11_BOX box{0,0,0,w,h,1};
 		ctx->CopySubresourceRegion(staging.Get(),0,0,0,0,target.Get(),0,&box);
 		if (FAILED(ctx->Map(staging.Get(),0,D3D11_MAP_READ,0,&mapped))) { ready=false;return false; }
-		/* GPU target uses BGRA, the native Colour channel ordering. Transparent
-		 * gaps retain the already-rendered game buffer, including sprite data. */
+		/* Copy only on a miss. Cached runs avoid command submission, shader
+		 * execution and the GPU/CPU synchronization entirely. */
 		static_assert(sizeof(Colour)==4);
-		auto *blitter=BlitterFactory::GetCurrentBlitter();
-		for (UINT y=0;y<h;++y) {
-			const auto *row=reinterpret_cast<const Colour *>(static_cast<const uint8_t *>(mapped.pData)+y*mapped.RowPitch);
-			UINT x=0;
-			while (x<w) {
-				while (x<w && row[x].a==0) ++x;
-				const UINT start=x;
-				while (x<w && row[x].a!=0) ++x;
-				if (x>start) blitter->CopyMaterialSpan(blitter->MoveTo(dpi.dst_ptr,x0+start,y0+y),row+start,x-start);
+		Composite(dpi,x0,y0,w,h,mapped.pData,mapped.RowPitch);
+		if(cacheable) {
+			while(!cache.empty() && (cache.size()>=CACHE_ENTRIES || cache_bytes+estimated>CACHE_LIMIT)) {
+				cache_bytes-=cache.front().Bytes();cache.erase(cache.begin());
 			}
+			CachedBatch entry{};
+			entry.hash=hash;entry.w=w;entry.h=h;entry.phase=phase;entry.colours=used_colours;entry.verts=normalized;
+			entry.pixels.resize(size_t(w)*h);
+			for(UINT y=0;y<h;++y) std::memcpy(entry.pixels.data()+size_t(y)*w,
+				static_cast<const uint8_t *>(mapped.pData)+size_t(y)*mapped.RowPitch,size_t(w)*sizeof(Colour));
+			cache_bytes+=entry.Bytes();cache.push_back(std::move(entry));
+			ReportCache();
 		}
 		ctx->Unmap(staging.Get(),0);
 		return true;
