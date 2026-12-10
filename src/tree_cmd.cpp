@@ -686,7 +686,10 @@ static void DrawTile_Trees(TileInfo *ti)
 			const int growth = i == count - 1 ? to_underlying(GetTreeGrowth(ti->tile)) : 3;
 			const uint8_t height = static_cast<uint8_t>(growth < 3 ? 8 + growth * 5 : growth > 3 ? 15 : 24);
 			const SpriteBounds bounds{{}, {6, 6, height}, {}};
-			AddIsometricModel(x - 3, y - 3, z, bounds, true);
+			const TreeType species=GetTreeType(ti->tile);
+			const uint8_t form=species>=TREE_SUB_ARCTIC && species<TREE_RAINFOREST?0:
+				species<TREE_SUB_ARCTIC && species%3==0?0:1+static_cast<uint8_t>(species%2);
+			AddIsometricModel(x - 3, y - 3, z, bounds, true,form);
 		}
 		return;
 	}
