@@ -1143,8 +1143,17 @@ static void DoDrawVehicle(const Vehicle *v)
 			!shadowed && !v->vehstatus.Test(VehState::Crashed) && v->GetGRF() == nullptr &&
 			v->direction != Direction::Invalid && Company::IsValidID(v->owner)) {
 		static constexpr std::array<uint8_t, 16> colours{146, 94, 47, 51, 163, 151, 86, 98, 149, 38, 133, 139, 187, 109, 9, 13};
-		const auto kind = v->type == VehicleType::Train ? IsometricAssetKind::Train :
+		auto kind = v->type == VehicleType::Train ? IsometricAssetKind::Train :
 			v->type == VehicleType::Road ? IsometricAssetKind::RoadVehicle : plane ? IsometricAssetKind::Aircraft : IsometricAssetKind::Ship;
+		if(v->type==VehicleType::Train) {
+			const auto &info=v->GetEngine()->VehInfo<RailVehicleInfo>();
+			if(info.railveh_type==RailVehicleType::Wagon) {
+				kind=IsValidCargoType(v->cargo_type) && IsCargoInClass(v->cargo_type,CargoClass::Passengers)?
+					IsometricAssetKind::PassengerCoach:IsometricAssetKind::FreightWagon;
+			}else if(info.engclass==EngineClass::Steam)kind=IsometricAssetKind::SteamLocomotive;
+		}else if(v->type==VehicleType::Road && IsValidCargoType(v->cargo_type) && IsCargoInClass(v->cargo_type,CargoClass::Passengers)){
+			kind=IsometricAssetKind::Bus;
+		}
 		const auto colour = colours[to_underlying(Company::Get(v->owner)->colour)];
 		/* Plane sprites have deliberately tiny ground bounds; keep a modest centered mesh. */
 		const SpriteBounds bounds = plane ? SpriteBounds{{-5,-5,0},{10,10,5},{}} : v->bounds;
