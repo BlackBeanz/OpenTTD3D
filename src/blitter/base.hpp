@@ -83,6 +83,9 @@ public:
 	 */
 	virtual void DrawColourMappingRect(void *dst, int width, int height, PaletteID pal) = 0;
 
+	/** Client-only RGB colour grading of the clipped world buffer. */
+	virtual void ApplyViewportLighting(void *, int, int, uint8_t, uint8_t, uint8_t) {}
+
 	/**
 	 * Move the destination pointer the requested amount x and y, keeping in mind
 	 *  any pitch and bpp of the renderer.
