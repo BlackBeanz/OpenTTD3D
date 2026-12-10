@@ -39,3 +39,25 @@ The visual clock begins at 08:00 when the native tick counter is zero. One full 
 * Converted houses and trees cast bounded, directional ground silhouettes. They are collected even when their models are outside the current dirty area. The shadow pass is skipped at farthest zoom and at night. Terrain height is sampled at silhouette vertices; this is not GPU shadow mapping or exact per-triangle terrain occlusion.
 * Optional environment variables (restart required): OPENTTD_STATIC_LIGHTING freezes noon, OPENTTD_NO_SHADOWS disables shadows, OPENTTD_CLASSIC_GRAPHICS disables all mesh/lighting changes.
 * Test: pause at dusk, save/load, pan across tile borders, terraform/remove trees, switch zoom and compare classic mode; inspect animated water and viewport labels. Build and runtime not verified yet.
+
+
+## Phase 3 — textured low-poly assets
+Original reusable 8×8 palette-indexed textures live in `src/table/isometric_materials.h`. Mesh faces retain the native isometric projection and sort order, with affine UV interpolation and nearest-neighbour sampling, clipped to the dirty viewport rectangle. Native blitters write palette-coloured runs, retaining animation-buffer handling. Texture detail is limited to normal zoom and closer; distant geometry uses solid colours. Set `OPENTTD_NO_TEXTURES=1` before launch to compare texture performance without disabling geometry.
+
+Conversion scope:
+- Grass, earth, rough terrain, rocks, snow, sand and fields receive material textures. The field fence and snow-rock overlay paths are retained. Native terrain slopes remain authoritative.
+- Converted houses use brick/roof textures and window geometry; trees use bark and foliage textures.
+- Completed, static original industry tiles on land use brick or metal low-poly buildings, windows and occasional chimneys. Animated/custom tiles and construction stages retain sprites.
+- Flat straight standard roads receive textured asphalt, centre markings and grass/bare/paved shoulders. Roadside detail and one-way overlays remain native. Trams, crossings, junctions, roadworks and slopes retain sprites.
+- Flat straight standard rails receive ballast, sleepers and rail strips; fence and signal logic remains native. Complex rails, snow/water and reservation-display mode retain sprites.
+- Original trains, road vehicles and ships travelling along map axes use company-coloured low-poly models within native bounding boxes. Diagonal turns, aircraft, effects, crashes and NewGRF vehicles remain sprite-based; moving vehicle shadows are deferred until their dirty bounds can be expanded safely.
+
+No new simulation state, external asset downloads, save format changes or model loading dependencies. Materials are hand-authored indexed patterns, not photorealistic/PBR texture maps. This is still the CPU-rendered hybrid renderer.
+
+Acceptance checklist (not yet run in the full engine):
+1. Build Release, launch with textures on and off, verify all terrain climates and zooms.
+2. Build straight and turning roads/rails; check junction transitions, roadworks, signals, fences and reservation visualization.
+3. Observe original trains, trucks and ships moving through different directions, depots and bridges; verify native selection and no stale pixels.
+4. Compare completed and under-construction industries, transparency options, and NewGRF sprites.
+5. Compare paused and running FPS at normal and closest zoom, and repeat with `OPENTTD_NO_TEXTURES=1`.
+6. Compare day/night and shadows against phase 2, plus save/reload and classic mode.
