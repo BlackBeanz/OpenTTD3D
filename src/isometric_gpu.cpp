@@ -31,12 +31,15 @@ constexpr char Shader[] = R"HLSL(
 cbuffer Frame : register(b0) {
 	float4 region; // x,y,width,height in physical pixels
 	float4 sunlight; // direction xyz and solar elevation
-	float4 options; // phase
+	float4 options; // phase, shadow enabled, sky reflection enabled
+	float4 shadow_bounds; // light-plane min x,y and inverse spans
+	float4 shadow_projection; // light x/z,y/z, max z, inverse depth span
 };
 Texture2D<float4> palette : register(t0);
 Texture2DArray<float4> maps : register(t1);
 Texture2DArray<float2> properties : register(t2);
 SamplerState material_sampler : register(s0);
+Texture2D<float> shadow_map : register(t3);
 struct Input {
 	float2 p : POSITION;
 	float2 uv : TEXCOORD0;
@@ -44,6 +47,7 @@ struct Input {
 	float3 t : TANGENT;
 	float3 material : TEXCOORD1;
 	float depth : TEXCOORD2;
+	float4 world : TEXCOORD3;
 };
 struct Vertex {
 	float4 p : SV_POSITION;
@@ -51,12 +55,15 @@ struct Vertex {
 	nointerpolation float3 n : NORMAL;
 	nointerpolation float3 t : TANGENT;
 	nointerpolation float3 material : TEXCOORD1;
+	float3 world : TEXCOORD3;
+	nointerpolation float receives_shadow : TEXCOORD4;
 };
 Vertex VS(Input i) {
 	Vertex o;
 	float2 q=(i.p-region.xy)/region.zw;
 	o.p=float4(q.x*2-1,1-q.y*2,i.depth,1);
 	o.uv=i.uv; o.n=i.n; o.t=i.t; o.material=i.material;
+	o.world=i.world.xyz; o.receives_shadow=i.world.w;
 	return o;
 }
 float3 linearize(float3 c) {
@@ -68,6 +75,19 @@ float3 encode(float3 c) {
 }
 float3 safe_normal(float3 v,float3 fallback) {
 	float len2=dot(v,v); return len2>1e-8?v*rsqrt(len2):fallback;
+}
+float shadow_visibility(float3 p) {
+	float2 uv=(p.xy-p.z*shadow_projection.xy-shadow_bounds.xy)*shadow_bounds.zw;
+	uv.y=1-uv.y;
+	float d=(shadow_projection.z-p.z)*shadow_projection.w;
+	if(any(uv<0)||any(uv>=1)||d<0||d>1)return 1;
+	int2 pixel=int2(uv*1024);
+	float visible=0;
+	[unroll] for(int y=-1;y<=1;y++) [unroll] for(int x=-1;x<=1;x++){
+		int2 at=clamp(pixel+int2(x,y),int2(0,0),int2(1023,1023));
+		visible+=(d-1.5*shadow_projection.w<=shadow_map.Load(int3(at,0)))?1:0;
+	}
+	return lerp(0.22,1,visible/9);
 }
 float4 PS(Vertex i) : SV_TARGET {
 	int base=(int)i.material.x, mat=(int)i.material.y, mode=(int)i.material.z;
@@ -96,11 +116,29 @@ float4 PS(Vertex i) : SV_TARGET {
 	float3 diffuse=(1-F)*(1-prop.x)*albedo/3.14159265;
 	float3 spec=D*G*F/max(0.004,4*nv*nl);
 	float3 sky=albedo*(0.58+0.14*prop.x)*prop.y;
-	return float4(encode(sky+(diffuse+spec)*nl*0.95*saturate(sunlight.w*2)*3.14159265),1);
+	float visibility=1;
+	if(options.y>0.5 && i.receives_shadow>0.5)visibility=shadow_visibility(i.world);
+	float3 result=sky+(diffuse+spec)*nl*0.95*saturate(sunlight.w*2)*3.14159265*visibility;
+	// Animated Fresnel sky/sun reflection, not a scene reflection pass.
+	if(mat==11 && options.z>0.5) {
+		float3 R=reflect(-V,N);
+		float elevation=saturate(R.z);
+		float daylight=saturate(sunlight.w*2);
+		float3 horizon=lerp(float3(.025,.045,.09),float3(.43,.60,.74),daylight);
+		float3 zenith=lerp(float3(.008,.018,.05),float3(.10,.31,.66),daylight);
+		float3 reflected=lerp(horizon,zenith,elevation);
+		float glint=pow(saturate(dot(R,L)),64)*daylight;
+		float fresnelWater=.045+.955*pow(1-saturate(dot(N,V)),5);
+		result=lerp(result,reflected,fresnelWater*.8)+float3(1,.78,.42)*glint*.45;
+	}
+	return float4(encode(result),1);
 }
 )HLSL";
 
-struct Frame { float region[4], light[4], options[4]; };
+struct Frame { float region[4], light[4], options[4], shadow_bounds[4], shadow_projection[4]; };
+constexpr char ShadowShader[]=R"HLSL(
+float4 VS(float3 p:POSITION):SV_POSITION { return float4(p,1); }
+)HLSL";
 struct MapA { float albedo,nx,ny,roughness; };
 struct MapB { float metal,ao; };
 
@@ -109,7 +147,15 @@ class MeshDevice {
 	LibraryLoader compiler{"d3dcompiler_47.dll"};
 	ComPtr<ID3D11Device> dev;
 	ComPtr<ID3D11DeviceContext> ctx;
-	ComPtr<ID3D11VertexShader> vs;
+	ComPtr<ID3D11VertexShader> vs,shadow_vs;
+	ComPtr<ID3D11InputLayout> shadow_layout;
+	ComPtr<ID3D11Buffer> shadow_vb;
+	ComPtr<ID3D11Texture2D> shadow_texture;
+	ComPtr<ID3D11DepthStencilView> shadow_dsv;
+	ComPtr<ID3D11ShaderResourceView> shadow_srv;
+	std::array<float,4> shadow_bounds{},shadow_projection{};
+	UINT shadow_capacity=0;
+	bool shadow_active=false,shadow_tried=false;
 	ComPtr<ID3D11PixelShader> ps;
 	ComPtr<ID3D11InputLayout> layout;
 	ComPtr<ID3D11RasterizerState> raster;
@@ -253,10 +299,11 @@ class MeshDevice {
 			{"NORMAL",0,DXGI_FORMAT_R32G32B32_FLOAT,0,16,D3D11_INPUT_PER_VERTEX_DATA,0},
 			{"TANGENT",0,DXGI_FORMAT_R32G32B32_FLOAT,0,28,D3D11_INPUT_PER_VERTEX_DATA,0},
 			{"TEXCOORD",1,DXGI_FORMAT_R32G32B32_FLOAT,0,40,D3D11_INPUT_PER_VERTEX_DATA,0},
-			{"TEXCOORD",2,DXGI_FORMAT_R32_FLOAT,0,52,D3D11_INPUT_PER_VERTEX_DATA,0}
+			{"TEXCOORD",2,DXGI_FORMAT_R32_FLOAT,0,52,D3D11_INPUT_PER_VERTEX_DATA,0},
+			{"TEXCOORD",3,DXGI_FORMAT_R32G32B32A32_FLOAT,0,56,D3D11_INPUT_PER_VERTEX_DATA,0}
 		};
-		static_assert(sizeof(IsometricGpuVertex)==56);
-		if (FAILED(dev->CreateInputLayout(elements,6,vcode->GetBufferPointer(),vcode->GetBufferSize(),&layout))) return false;
+		static_assert(sizeof(IsometricGpuVertex)==72);
+		if (FAILED(dev->CreateInputLayout(elements,7,vcode->GetBufferPointer(),vcode->GetBufferSize(),&layout))) return false;
 		D3D11_RASTERIZER_DESC rd{};rd.FillMode=D3D11_FILL_SOLID;rd.CullMode=D3D11_CULL_NONE;rd.DepthClipEnable=TRUE;
 		if (FAILED(dev->CreateRasterizerState(&rd,&raster))) return false;
 		D3D11_DEPTH_STENCIL_DESC ds{};ds.DepthEnable=TRUE;ds.DepthWriteMask=D3D11_DEPTH_WRITE_MASK_ALL;ds.DepthFunc=D3D11_COMPARISON_LESS_EQUAL;
@@ -295,7 +342,66 @@ class MeshDevice {
 		width=tw;height=th;return true;
 	}
 
+	bool InitShadow()
+	{
+		if(shadow_tried)return shadow_vs && shadow_layout && shadow_dsv && shadow_srv;
+		shadow_tried=true;
+		auto compile=static_cast<pD3DCompile>(compiler.GetFunction("D3DCompile"));
+		if(!compile)return false;
+		ComPtr<ID3DBlob> code,errors;
+		if(FAILED(compile(ShadowShader,sizeof(ShadowShader)-1,nullptr,nullptr,nullptr,"VS","vs_5_0",0,0,&code,&errors)))return false;
+		if(FAILED(dev->CreateVertexShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&shadow_vs)))return false;
+		const D3D11_INPUT_ELEMENT_DESC element{"POSITION",0,DXGI_FORMAT_R32G32B32_FLOAT,0,0,D3D11_INPUT_PER_VERTEX_DATA,0};
+		if(FAILED(dev->CreateInputLayout(&element,1,code->GetBufferPointer(),code->GetBufferSize(),&shadow_layout)))return false;
+		D3D11_TEXTURE2D_DESC d{};d.Width=d.Height=1024;d.MipLevels=d.ArraySize=1;d.Format=DXGI_FORMAT_R32_TYPELESS;
+		d.SampleDesc.Count=1;d.Usage=D3D11_USAGE_DEFAULT;d.BindFlags=D3D11_BIND_DEPTH_STENCIL|D3D11_BIND_SHADER_RESOURCE;
+		if(FAILED(dev->CreateTexture2D(&d,nullptr,&shadow_texture)))return false;
+		D3D11_DEPTH_STENCIL_VIEW_DESC dv{};dv.Format=DXGI_FORMAT_D32_FLOAT;dv.ViewDimension=D3D11_DSV_DIMENSION_TEXTURE2D;
+		if(FAILED(dev->CreateDepthStencilView(shadow_texture.Get(),&dv,&shadow_dsv)))return false;
+		D3D11_SHADER_RESOURCE_VIEW_DESC sv{};sv.Format=DXGI_FORMAT_R32_FLOAT;sv.ViewDimension=D3D11_SRV_DIMENSION_TEXTURE2D;sv.Texture2D.MipLevels=1;
+		return SUCCEEDED(dev->CreateShaderResourceView(shadow_texture.Get(),&sv,&shadow_srv));
+	}
 public:
+	bool PrepareShadow(std::span<const IsometricShadowVertex> source,IsometricGpuLight light)
+	{
+		shadow_active=false;
+		if(source.empty() || source.size()%3 || source.size()>300000 || light.sun<=.12f || !Init() || !InitShadow())return false;
+		const float sx=light.x/std::max(.25f,light.z),sy=light.y/std::max(.25f,light.z);
+		float minx=source[0].x-sx*source[0].z,maxx=minx,miny=source[0].y-sy*source[0].z,maxy=miny;
+		float minz=source[0].z,maxz=minz;
+		for(const auto &p:source) {
+			const float x=p.x-sx*p.z,y=p.y-sy*p.z;
+			minx=std::min(minx,x);maxx=std::max(maxx,x);miny=std::min(miny,y);maxy=std::max(maxy,y);
+			minz=std::min(minz,p.z);maxz=std::max(maxz,p.z);
+		}
+		minx-=32;miny-=32;maxx+=32;maxy+=32;minz-=64;maxz+=4;
+		shadow_bounds={minx,miny,1/(maxx-minx),1/(maxy-miny)};
+		shadow_projection={sx,sy,maxz,1/(maxz-minz)};
+		if(source.size()>shadow_capacity) {
+			shadow_vb.Reset();shadow_capacity=0;
+			D3D11_BUFFER_DESC d{};d.ByteWidth=static_cast<UINT>(source.size()*sizeof(IsometricShadowVertex));d.Usage=D3D11_USAGE_DYNAMIC;
+			d.BindFlags=D3D11_BIND_VERTEX_BUFFER;d.CPUAccessFlags=D3D11_CPU_ACCESS_WRITE;
+			if(FAILED(dev->CreateBuffer(&d,nullptr,&shadow_vb)))return false;
+			shadow_capacity=static_cast<UINT>(source.size());
+		}
+		D3D11_MAPPED_SUBRESOURCE mapped{};
+		if(FAILED(ctx->Map(shadow_vb.Get(),0,D3D11_MAP_WRITE_DISCARD,0,&mapped)))return false;
+		auto *out=static_cast<IsometricShadowVertex *>(mapped.pData);
+		for(const auto &p:source)*out++={2*(p.x-sx*p.z-minx)*shadow_bounds[2]-1,
+			2*(p.y-sy*p.z-miny)*shadow_bounds[3]-1,(maxz-p.z)*shadow_projection[3]};
+		ctx->Unmap(shadow_vb.Get(),0);
+		ID3D11ShaderResourceView *none=nullptr;ctx->PSSetShaderResources(3,1,&none);
+		ctx->OMSetRenderTargets(0,nullptr,shadow_dsv.Get());
+		ctx->ClearDepthStencilView(shadow_dsv.Get(),D3D11_CLEAR_DEPTH,1,0);
+		ctx->OMSetDepthStencilState(depth_state.Get(),0);
+		D3D11_VIEWPORT vp{0,0,1024,1024,0,1};ctx->RSSetViewports(1,&vp);ctx->RSSetState(raster.Get());
+		UINT stride=sizeof(IsometricShadowVertex),offset=0;ID3D11Buffer *buf=shadow_vb.Get();
+		ctx->IASetInputLayout(shadow_layout.Get());ctx->IASetVertexBuffers(0,1,&buf,&stride,&offset);ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+		ctx->VSSetShader(shadow_vs.Get(),nullptr,0);ctx->PSSetShader(nullptr,nullptr,0);
+		ctx->Draw(static_cast<UINT>(source.size()),0);ctx->OMSetRenderTargets(0,nullptr,nullptr);
+		shadow_active=true;
+		return true;
+	}
 	bool Draw(std::span<const IsometricGpuVertex> verts,const DrawPixelInfo &dpi,IsometricGpuLight light,int phase)
 	{
 		if (verts.empty() || verts.size()%3 || dpi.width<=0 || dpi.height<=0 || verts.size()>1000000) return false;
@@ -312,7 +418,7 @@ public:
 		if (w>8192 || h>8192 || !Init()) return false;
 		static const bool cache_disabled=std::getenv("OPENTTD_NO_GPU_CACHE")!=nullptr;
 		const size_t estimated=verts.size_bytes()+size_t(w)*h*sizeof(Colour)+sizeof(CachedBatch);
-		const bool cacheable=!cache_disabled && estimated<=CACHE_LIMIT/3;
+		const bool cacheable=!cache_disabled && estimated<=CACHE_LIMIT/3 && !shadow_active;
 		std::array<uint32_t,256> used_colours{};
 		uint64_t hash=1469598103934665603ull;
 		if(cacheable) {
@@ -321,7 +427,7 @@ public:
 			for(auto &v:normalized) {
 				v.x-=float(x0);v.y-=float(y0);
 				used_colours[static_cast<size_t>(v.palette)]=_cur_palette.palette[static_cast<size_t>(v.palette)].data;
-				const auto words=std::bit_cast<std::array<uint32_t,14>>(v);
+				const auto words=std::bit_cast<std::array<uint32_t,18>>(v);
 				for(uint32_t word:words)hash=HashWord(hash,word);
 			}
 			for(uint32_t colour:used_colours)hash=HashWord(hash,colour);
@@ -346,7 +452,10 @@ public:
 			const auto c=_cur_palette.palette[i];palette[i]={c.r/255.f,c.g/255.f,c.b/255.f,1};
 		}
 		ctx->UpdateSubresource(palette_texture.Get(),0,nullptr,palette.data(),sizeof(palette),0);
-		const Frame frame{{float(x0),float(y0),float(w),float(h)},{light.x,light.y,light.z,light.sun},{float(phase),0,0,0}};
+		static const bool reflection_disabled=std::getenv("OPENTTD_NO_WATER_REFLECTIONS")!=nullptr;
+		Frame frame{{float(x0),float(y0),float(w),float(h)},{light.x,light.y,light.z,light.sun},{float(phase),shadow_active?1.f:0.f,reflection_disabled?0.f:1.f,0},{},{}};
+		std::copy(shadow_bounds.begin(),shadow_bounds.end(),frame.shadow_bounds);
+		std::copy(shadow_projection.begin(),shadow_projection.end(),frame.shadow_projection);
 		ctx->UpdateSubresource(constants.Get(),0,nullptr,&frame,0,0);
 		const float clear[4]{};
 		ctx->ClearRenderTargetView(rtv.Get(),clear);
@@ -358,8 +467,8 @@ public:
 		ctx->IASetInputLayout(layout.Get());ctx->IASetVertexBuffers(0,1,&buffer,&stride,&offset);ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
 		ctx->VSSetShader(vs.Get(),nullptr,0);ctx->PSSetShader(ps.Get(),nullptr,0);
 		ctx->VSSetConstantBuffers(0,1,&cb);ctx->PSSetConstantBuffers(0,1,&cb);
-		ID3D11ShaderResourceView *srvs[]{palette_view.Get(),map_view.Get(),properties_view.Get()};
-		ctx->PSSetShaderResources(0,3,srvs);
+		ID3D11ShaderResourceView *srvs[]{palette_view.Get(),map_view.Get(),properties_view.Get(),shadow_active?shadow_srv.Get():nullptr};
+		ctx->PSSetShaderResources(0,4,srvs);
 		ID3D11SamplerState *ss=sampler.Get();ctx->PSSetSamplers(0,1,&ss);
 		ctx->Draw(static_cast<UINT>(verts.size()),0);
 		ctx->OMSetRenderTargets(0,nullptr,nullptr);
@@ -386,14 +495,20 @@ public:
 		return true;
 	}
 };
+MeshDevice &GetMeshDevice() { static MeshDevice device;return device; }
 } // namespace
+
+bool PrepareIsometricGpuShadows(std::span<const IsometricShadowVertex> triangles,IsometricGpuLight light)
+{
+	return GetMeshDevice().PrepareShadow(triangles,light);
+}
 
 bool DrawIsometricGpuBatch(std::span<const IsometricGpuVertex> vertices,const DrawPixelInfo &dpi,IsometricGpuLight light,int phase)
 {
-	static MeshDevice device;
-	return device.Draw(vertices,dpi,light,phase);
+	return GetMeshDevice().Draw(vertices,dpi,light,phase);
 }
 #else
+bool PrepareIsometricGpuShadows(std::span<const IsometricShadowVertex>,IsometricGpuLight) { return false; }
 bool DrawIsometricGpuBatch(std::span<const IsometricGpuVertex>,const DrawPixelInfo &,IsometricGpuLight,int)
 {
 	return false;
