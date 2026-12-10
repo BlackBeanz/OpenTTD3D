@@ -1645,7 +1645,13 @@ static void DrawRoadBits(TileInfo *ti)
 		/* DrawFoundation() modifies ti. */
 	}
 
-	DrawRoadGroundSprites(ti, road, tram, road_rti, tram_rti, GetRoadside(ti->tile), IsOnSnowOrDesert(ti->tile));
+	/* Keep junctions, roadworks, custom/tram networks and urban pavement native. */
+	const bool simple_road = ti->tileh == SLOPE_FLAT && road_rt == ROADTYPE_ROAD && tram.None() &&
+		(road == ROAD_X || road == ROAD_Y) && !HasRoadWorks(ti->tile) && !IsOnSnowOrDesert(ti->tile) &&
+		(GetRoadside(ti->tile) == Roadside::Grass || GetRoadside(ti->tile) == Roadside::Barren);
+	if (!simple_road || !AddIsometricSurface(ti, road == ROAD_X ? IsometricSurface::RoadX : IsometricSurface::RoadY)) {
+		DrawRoadGroundSprites(ti, road, tram, road_rti, tram_rti, GetRoadside(ti->tile), IsOnSnowOrDesert(ti->tile));
+	}
 
 	/* Draw one way */
 	if (road_rti != nullptr) {
