@@ -1646,11 +1646,11 @@ static void DrawRoadBits(TileInfo *ti)
 	}
 
 	/* Keep roadworks, overlays, slopes and custom/tram networks native. */
-	const bool simple_road = ti->tileh == SLOPE_FLAT && road_rt == ROADTYPE_ROAD && road_rti != nullptr &&
+	const bool simple_road = IsometricPlanarSurface(ti) && road_rt == ROADTYPE_ROAD && road_rti != nullptr &&
 		!road_rti->UsesOverlay() && tram.None() && road.Any() &&
-		!HasRoadWorks(ti->tile) && !IsOnSnowOrDesert(ti->tile);
+		!HasRoadWorks(ti->tile);
 	const Roadside ground_side = GetRoadside(ti->tile);
-	const uint8_t background = ground_side == Roadside::Barren ? 1 :
+	const uint8_t background = DrawRoadAsSnowOrDesert(IsOnSnowOrDesert(ti->tile),ground_side) ? (_settings_game.game_creation.landscape==LandscapeType::Tropic?4:3) : ground_side == Roadside::Barren ? 1 :
 		(ground_side == Roadside::Paved || ground_side == Roadside::Trees || ground_side == Roadside::StreetLights) ? 2 : 0;
 	if (!simple_road || !AddIsometricNetwork(ti, IsometricSurface::RoadNetwork, road.base(), background)) {
 		DrawRoadGroundSprites(ti, road, tram, road_rti, tram_rti, GetRoadside(ti->tile), IsOnSnowOrDesert(ti->tile));
