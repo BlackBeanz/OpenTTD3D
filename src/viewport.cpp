@@ -71,6 +71,7 @@
 #include "table/isometric_materials.h"
 #include "isometric_pbr.h"
 #include "isometric_gpu.h"
+#include "debug.h"
 #include <chrono>
 #include <unordered_map>
 #include "station_base.h"
