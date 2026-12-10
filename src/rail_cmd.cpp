@@ -2477,7 +2477,7 @@ static void DrawTile_Rail(TileInfo *ti)
 	if (IsPlainRail(ti->tile)) {
 		TrackBits rails = GetTrackBits(ti->tile);
 
-		/* Preserve native reservation indicators, foundations and complex track layouts. */
+		/* Preserve native reservation indicators, non-flat foundations and custom rail types. */
 		const bool simple_rail = ti->tileh == SLOPE_FLAT && GetRailType(ti->tile) == RAILTYPE_RAIL &&
 			!rti->UsesOverlay() && !_settings_client.gui.show_track_reservation &&
 			GetRailGroundType(ti->tile) <= RailGroundType::FenceHoriz2 && rails.Any();
@@ -2595,7 +2595,10 @@ static void DrawTile_Rail(TileInfo *ti)
 
 		if (HasRailCatenaryDrawn(GetRailType(ti->tile))) DrawRailCatenary(ti);
 
-		DrawRailTileSeq(ti, dts, TransparencyOption::Buildings, relocation, 0, pal);
+		const bool mesh_depot = depot_sprite == 0 && GetRailType(ti->tile) == RAILTYPE_RAIL && !rti->UsesOverlay() &&
+			!IsInvisibilitySet(TransparencyOption::Buildings) && !IsTransparencySet(TransparencyOption::Buildings) &&
+			AddIsometricDepot(ti,DiagDirToAxis(dir)==Axis::X,dir==DiagDirection::NE || dir==DiagDirection::NW);
+		if (!mesh_depot) DrawRailTileSeq(ti, dts, TransparencyOption::Buildings, relocation, 0, pal);
 		blocked_pillars = BRIDGEPILLARFLAGS_ALL;
 	}
 	DrawBridgeMiddle(ti, blocked_pillars);
