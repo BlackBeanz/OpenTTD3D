@@ -1889,7 +1889,7 @@ static std::array<Point,N> ModelMaterialUV(const std::array<MeshVertex,N> &p)
 	std::array<Point,N> uv{};
 	for(size_t i=0;i<N;++i) {
 		const auto q=raw(p[i]);
-		uv[i]={(q.x-lo.x)*CPU_MATERIAL_SIDE/TILE_SIZE,(q.y-lo.y)*CPU_MATERIAL_SIDE/TILE_SIZE};
+		uv[i]={(q.x-lo.x)*CPU_MATERIAL_SIDE/static_cast<int>(TILE_SIZE),(q.y-lo.y)*CPU_MATERIAL_SIDE/static_cast<int>(TILE_SIZE)};
 	}
 	return uv;
 }
