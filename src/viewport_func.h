@@ -54,7 +54,7 @@ void OffsetGroundSprite(int x, int y);
 bool IsometricMeshEnabled();
 void UpdateIsometricLighting();
 enum class IsometricSurface : uint8_t { Rough = 4, Rock, Sand, Snow, Field, RoadX, RoadY, RailX, RailY, UrbanRoadX, UrbanRoadY, BareRoadX, BareRoadY, BareRailX, BareRailY, Sea, Canal, River, RoadNetwork, RailNetwork, StationTrack };
-enum class IsometricAssetKind : uint8_t { House, Tree, Industry, Train, RoadVehicle, Ship, Aircraft, Platform, BridgeDeck, BridgeRailDeck, BridgeRailing, Buoy, DepotWall, DepotRoof };
+enum class IsometricAssetKind : uint8_t { House, Tree, Industry, Train, RoadVehicle, Ship, Aircraft, Platform, BridgeDeck, BridgeRailDeck, BridgeRailing, Buoy, DepotWall, DepotRoof, TerrainRock, TerrainGrass };
 bool AddIsometricGround(const struct TileInfo *ti, uint8_t density);
 bool AddIsometricSurface(const struct TileInfo *ti, IsometricSurface surface);
 bool AddIsometricAsset(int x, int y, int z, const SpriteBounds &bounds, IsometricAssetKind kind, uint8_t material = 0, uint8_t direction = 0xFF);
