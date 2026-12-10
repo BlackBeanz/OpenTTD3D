@@ -1136,8 +1136,8 @@ static void DoDrawVehicle(const Vehicle *v)
 		if (to != TransparencyOption::Invalid && (IsTransparencySet(to) || IsInvisibilitySet(to))) return;
 	}
 
-	/* Native axis-aligned vehicle bounds are authoritative. Preserve sprites for
-	 * diagonal turns, aircraft, effects, crashes and NewGRF vehicles. */
+	/* Render oriented original vehicle meshes; helicopter rotors, aircraft shadows,
+	 * effects, crashes and custom NewGRF vehicles retain native sprites. */
 	const bool plane = v->type == VehicleType::Aircraft && v->subtype == AIR_AIRCRAFT;
 	if ((v->type == VehicleType::Train || v->type == VehicleType::Road || v->type == VehicleType::Ship || plane) &&
 			!shadowed && !v->vehstatus.Test(VehState::Crashed) && v->GetGRF() == nullptr &&
