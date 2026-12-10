@@ -1715,6 +1715,10 @@ static void DrawRoadBits(TileInfo *ti)
 
 	/* Draw extra details. */
 	for (const DrawRoadTileStruct *drts = _road_display_table[to_underlying(roadside)][(road | tram).base()]; drts->image != 0; drts++) {
+		if (roadside==Roadside::StreetLights && !is_transparent && ti->tileh==SLOPE_FLAT &&
+				!IsBridgeAbove(ti->tile) && AddIsometricAsset(ti->x,ti->y,ti->z,
+				{{static_cast<int8_t>(drts->subcoord_x),static_cast<int8_t>(drts->subcoord_y),0},{2,2,16},{}},
+				IsometricAssetKind::StreetLamp)) continue;
 		DrawRoadDetail(drts->image, ti, drts->subcoord_x, drts->subcoord_y, 0x10, is_transparent);
 	}
 }
