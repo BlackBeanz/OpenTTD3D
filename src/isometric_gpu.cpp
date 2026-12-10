@@ -260,6 +260,8 @@ class MeshDevice {
 		D3D11_RASTERIZER_DESC rd{};rd.FillMode=D3D11_FILL_SOLID;rd.CullMode=D3D11_CULL_NONE;rd.DepthClipEnable=TRUE;
 		if (FAILED(dev->CreateRasterizerState(&rd,&raster))) return false;
 		D3D11_DEPTH_STENCIL_DESC ds{};ds.DepthEnable=TRUE;ds.DepthWriteMask=D3D11_DEPTH_WRITE_MASK_ALL;ds.DepthFunc=D3D11_COMPARISON_LESS_EQUAL;
+		ds.StencilReadMask=D3D11_DEFAULT_STENCIL_READ_MASK;ds.StencilWriteMask=D3D11_DEFAULT_STENCIL_WRITE_MASK;
+		ds.FrontFace={D3D11_STENCIL_OP_KEEP,D3D11_STENCIL_OP_KEEP,D3D11_STENCIL_OP_KEEP,D3D11_COMPARISON_ALWAYS};ds.BackFace=ds.FrontFace;
 		if (FAILED(dev->CreateDepthStencilState(&ds,&depth_state))) return false;
 		D3D11_BUFFER_DESC cb{};cb.ByteWidth=sizeof(Frame);cb.Usage=D3D11_USAGE_DEFAULT;cb.BindFlags=D3D11_BIND_CONSTANT_BUFFER;
 		if (FAILED(dev->CreateBuffer(&cb,nullptr,&constants))) return false;
