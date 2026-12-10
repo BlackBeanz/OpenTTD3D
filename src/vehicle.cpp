@@ -1138,14 +1138,17 @@ static void DoDrawVehicle(const Vehicle *v)
 
 	/* Native axis-aligned vehicle bounds are authoritative. Preserve sprites for
 	 * diagonal turns, aircraft, effects, crashes and NewGRF vehicles. */
-	if ((v->type == VehicleType::Train || v->type == VehicleType::Road || v->type == VehicleType::Ship) &&
+	const bool plane = v->type == VehicleType::Aircraft && v->subtype == AIR_AIRCRAFT;
+	if ((v->type == VehicleType::Train || v->type == VehicleType::Road || v->type == VehicleType::Ship || plane) &&
 			!shadowed && !v->vehstatus.Test(VehState::Crashed) && v->GetGRF() == nullptr &&
-			(to_underlying(v->direction) & 1) != 0 && Company::IsValidID(v->owner)) {
+			v->direction != Direction::Invalid && Company::IsValidID(v->owner)) {
 		static constexpr std::array<uint8_t, 16> colours{146, 94, 47, 51, 163, 151, 86, 98, 149, 38, 133, 139, 187, 109, 9, 13};
 		const auto kind = v->type == VehicleType::Train ? IsometricAssetKind::Train :
-			v->type == VehicleType::Road ? IsometricAssetKind::RoadVehicle : IsometricAssetKind::Ship;
+			v->type == VehicleType::Road ? IsometricAssetKind::RoadVehicle : plane ? IsometricAssetKind::Aircraft : IsometricAssetKind::Ship;
 		const auto colour = colours[to_underlying(Company::Get(v->owner)->colour)];
-		if (AddIsometricAsset(v->x_pos, v->y_pos, v->z_pos, v->bounds, kind, colour)) return;
+		/* Plane sprites have deliberately tiny ground bounds; keep a modest centered mesh. */
+		const SpriteBounds bounds = plane ? SpriteBounds{{-5,-5,0},{10,10,5},{}} : v->bounds;
+		if (AddIsometricAsset(v->x_pos, v->y_pos, v->z_pos, bounds, kind, colour, to_underlying(v->direction))) return;
 	}
 
 	StartSpriteCombine();
