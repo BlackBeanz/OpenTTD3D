@@ -2379,6 +2379,14 @@ static void DrawIsometricGround(const TileSpriteToDraw &ground)
 			};
 			if (type == IsometricSurface::RoadNetwork) {
 				/* Native RoadBit order: NW, SW, SE, NE. */
+				if(ground.mesh_background==2) {
+					/* Separate curb material framing urban pavement. */
+					rect(2,2,14,14,10,MaterialSurface::Concrete);
+					if(ground.mesh_bits&1)rect(2,0,14,3,10,MaterialSurface::Concrete);
+					if(ground.mesh_bits&2)rect(13,2,16,14,10,MaterialSurface::Concrete);
+					if(ground.mesh_bits&4)rect(2,13,14,16,10,MaterialSurface::Concrete);
+					if(ground.mesh_bits&8)rect(0,2,3,14,10,MaterialSurface::Concrete);
+				}
 				rect(3,3,13,13,5,MaterialSurface::Asphalt);
 				if (ground.mesh_bits & 1) rect(3,0,13,3,5,MaterialSurface::Asphalt);
 				if (ground.mesh_bits & 2) rect(13,3,16,13,5,MaterialSurface::Asphalt);
@@ -2396,26 +2404,54 @@ static void DrawIsometricGround(const TileSpriteToDraw &ground)
 					{{{0,8},{0,0},{8,0}}}, {{{16,8},{16,16},{8,16}}},
 					{{{8,0},{16,0},{16,8}}}, {{{0,8},{0,16},{8,16}}}
 				}};
-				auto point = [&](Point p,int ox,int oy) { return vertex(std::clamp(p.x+ox,0,16),std::clamp(p.y+oy,0,16)); };
-				auto band = [&](Point p,Point q,int ox,int oy,int wx,int wy,uint8_t col,MaterialSurface mat) {
-					DrawMeshFace(std::array{point(p,ox-wx,oy-wy),point(q,ox-wx,oy-wy),point(q,ox+wx,oy+wy),point(p,ox+wx,oy+wy)},col,mat);
+				/* Build each ribbon with a shared analytic tangent at every
+				 * sample; join points agree between segments and tile edges.
+				 * Draw ballast across all tracks first, then sleepers and rails,
+				 * so crossing routes no longer erase one another's steel. */
+				const bool detail=IsometricDetailedModels();
+				struct RailSample { double x,y,nx,ny; };
+				auto sample=[](const std::array<Point,3> &p,double t)->RailSample {
+					const double s=1-t;
+					const double dx=2*(s*(p[1].x-p[0].x)+t*(p[2].x-p[1].x));
+					const double dy=2*(s*(p[1].y-p[0].y)+t*(p[2].y-p[1].y));
+					const double len=std::max(.001,std::sqrt(dx*dx+dy*dy));
+					return {s*s*p[0].x+2*s*t*p[1].x+t*t*p[2].x,
+						s*s*p[0].y+2*s*t*p[1].y+t*t*p[2].y,-dy/len,dx/len};
 				};
-				for (size_t track=0;track<curves.size();++track) {
-					if (!(ground.mesh_bits & (1u<<track))) continue;
-					const auto &c = curves[track];
-					Point p = c[0];
-					for (int i=1;i<=4;++i) {
-						const int j=4-i;
-						Point q{(j*j*c[0].x+2*j*i*c[1].x+i*i*c[2].x+8)/16,(j*j*c[0].y+2*j*i*c[1].y+i*i*c[2].y+8)/16};
-						const int dx=q.x-p.x,dy=q.y-p.y;
-						const int nx=dy==0?0:dy>0?-1:1,ny=dx==0?0:dx>0?1:-1;
-						band(p,q,0,0,nx*4,ny*4,8,MaterialSurface::Stone);
-						Point mid{(p.x+q.x)/2,(p.y+q.y)/2};
-						Point sleeper_end{mid.x+(dx>0?1:dx<0?-1:0),mid.y+(dy>0?1:dy<0?-1:0)};
-						band(mid,sleeper_end,0,0,nx*3,ny*3,34,MaterialSurface::Wood);
-						band(p,q,nx*2,ny*2,nx,ny,12,MaterialSurface::Metal);
-						band(p,q,-nx*2,-ny*2,nx,ny,12,MaterialSurface::Metal);
-						p=q;
+				auto at=[&](RailSample p,double offset,int elevation)->MeshVertex {
+					return {x+std::clamp(static_cast<int>(std::lround(p.x+p.nx*offset)),0,16),
+						y+std::clamp(static_cast<int>(std::lround(p.y+p.ny*offset)),0,16),a.z+elevation};
+				};
+				auto ribbon=[&](RailSample p,RailSample q,double lo,double hi,int elevation,uint8_t col,MaterialSurface mat,bool sides) {
+					const auto p0=at(p,lo,elevation),p1=at(p,hi,elevation),q0=at(q,lo,elevation),q1=at(q,hi,elevation);
+					if(sides && elevation>0) {
+						auto low=[](MeshVertex v){--v.z;return v;};
+						if((q0.y-p0.y)-(q0.x-p0.x)>0)DrawMeshFace(std::array{low(p0),low(q0),q0,p0},col-2,mat);
+						else DrawMeshFace(std::array{low(q1),low(p1),p1,q1},col-2,mat);
+					}
+					DrawMeshFace(std::array{p0,q0,q1,p1},col,mat);
+				};
+				for(int stage=0;stage<3;++stage) {
+					for(size_t track=0;track<curves.size();++track) {
+						if(!(ground.mesh_bits&(1u<<track)))continue;
+						const auto &curve=curves[track];
+						const int segments=detail && track>=2?8:4;
+						for(int k=0;k<segments;++k) {
+							const double t0=double(k)/segments,t1=double(k+1)/segments;
+							const auto p=sample(curve,t0),q=sample(curve,t1);
+							if(stage==0) {
+								ribbon(p,q,-4,4,0,8,MaterialSurface::Stone,false);
+							}else if(stage==1 && (segments==4 || k%2==0)) {
+								const auto s=sample(curve,t0+(t1-t0)*.20),e=sample(curve,t0+(t1-t0)*.85);
+								ribbon(s,e,-3,3,0,34,MaterialSurface::Wood,false);
+							}else if(stage==2) {
+								/* One world-unit rail height only at close zoom. The
+								 * track surface/collision model remains native. */
+								const int height=detail?1:0;
+								ribbon(p,q,-3,-2,height,12,MaterialSurface::Metal,detail);
+								ribbon(p,q,2,3,height,12,MaterialSurface::Metal,detail);
+							}
+						}
 					}
 				}
 			}
@@ -2573,9 +2609,27 @@ static void DrawIsometricModel(const ParentSpriteToDraw &ps, const IsometricMode
 		return;
 	}
 	if (model.kind == IsometricAssetKind::Platform || model.kind == IsometricAssetKind::BridgeRailing || model.kind == IsometricAssetKind::Buoy) {
+		if(detail && model.kind==IsometricAssetKind::BridgeRailing && z1-z0>=2) {
+			const bool along_x=x1-x0>=y1-y0;
+			const int len=along_x?x1-x0:y1-y0;
+			for(int u=0;u<len;u+=4) {
+				const int end=std::min(len,u+1);
+				if(along_x)DrawMeshBox(x0+u,y0,z0,x0+end,y1,z1,6,7,9,MaterialSurface::Metal);
+				else DrawMeshBox(x0,y0+u,z0,x1,y0+end,z1,6,7,9,MaterialSurface::Metal);
+			}
+			DrawMeshBox(x0,y0,z1-1,x1,y1,z1,6,7,10,MaterialSurface::Metal);
+			return;
+		}
 		const bool buoy = model.kind == IsometricAssetKind::Buoy;
 		const uint8_t colour = buoy ? 164 : model.kind == IsometricAssetKind::Platform ? 10 : 7;
 		DrawMeshBox(x0,y0,z0,x1,y1,z1,colour-1,colour,colour+1,buoy ? MaterialSurface::PaintedMetal : MaterialSurface::Concrete,MaterialSurface::Concrete);
+		if(detail && model.kind==IsometricAssetKind::Platform) {
+			if(x1-x0>=y1-y0) {
+				for(int v:{y0,y1-1})DrawMeshFace(std::array{MeshVertex{x0,v,z1},MeshVertex{x1,v,z1},MeshVertex{x1,v+1,z1},MeshVertex{x0,v+1,z1}},47,MaterialSurface::Solid);
+			}else{
+				for(int u:{x0,x1-1})DrawMeshFace(std::array{MeshVertex{u,y0,z1},MeshVertex{u+1,y0,z1},MeshVertex{u+1,y1,z1},MeshVertex{u,y1,z1}},47,MaterialSurface::Solid);
+			}
+		}
 		return;
 	}
 	if (model.kind == IsometricAssetKind::BridgeDeck || model.kind == IsometricAssetKind::BridgeRailDeck) {
