@@ -291,3 +291,65 @@ remain pending. Inspect a range of native industry types, particularly
 small and large layouts, daytime and nighttime streetlights, overlapping
 light pools, transparency, slope edges, construction, and the same save
 with `OPENTTD_NO_NIGHT_LIGHTS=1` and `OPENTTD_SIMPLE_MODELS=1`.
+
+
+## Phase 9 — directional GPU shadows, reflective water and transport meshes
+
+A dedicated Direct3D 11 directional shadow pass renders a 1024×1024
+D32 light-space depth texture. Visible static converted models supply
+their detailed geometry (including hidden box/ring sides in the shadow
+prepass); clipped casters use closed, shape-aware proxy triangles. World
+positions travel with the material vertices. The GPU pixel shader uses
+a 3×3 percentage-closer filter, depth bias and partial direct-light
+attenuation. The native projected ground shadows remain in place for
+legacy sprite and CPU compatibility; GPU shadow sampling is restricted
+to PBR model faces to avoid double-darkening the ground. Dynamic moving
+vehicle shadow casters, full terrain occlusion, complete legacy sprite
+casters and all model backfaces are not yet covered.
+
+A bounded shadow prepass (300,000 vertex limit) resets cleanly on empty
+input, unsupported hardware, failure or nighttime. Exact geometry and
+light comparison permits reuse of the last shadow map; the rendered-batch
+cache includes shadow-map generation for receiving batches so stale
+shadowed pixels cannot be reused. Nonreceiving batches remain eligible
+for the ordinary cache. No extra GPU readback is required for the shadow
+depth pass itself; the existing hybrid colour-target readback remains.
+
+Water now uses animated normal-map ripples and Fresnel sky/sun reflections,
+including horizon/zenith colour and directional specular glints. The CPU
+PBR fallback approximates the same analytic reflection. This is an
+environmental reflection model, not a planar or screen-space scene
+reflection of nearby objects.
+
+Transport additions:
+- Original steam locomotives, passenger coaches, freight wagons and buses
+  are selected from native engine/cargo metadata; close-range geometry
+  includes boilers/cabs, segmented windows, load-bed silhouettes and
+  warm night accents. Existing ships and aircraft gain deck/tail details.
+  Company colours and native sorting/movement bounds are preserved.
+- Original flat railway tiles and eligible platforms now use continuous
+  quadratic centreline samples and shared cross-section tangents, with
+  ballast, sleeper and rail passes across every track on a tile. Close
+  zoom adds one world unit of rail height and metal side faces. Distant
+  zoom remains flat and simpler; no native track topology changes.
+- Urban road curbs, platform safety markings, bridge railing posts and
+  standard electric block signal meshes retain native position/state.
+  Custom signals, semaphores, specialized signal types, sloped/custom
+  infrastructure, helicopters, effects and unconverted assets retain
+  their original sprite paths.
+
+Launch options (restart required):
+- `OPENTTD_NO_GPU_SHADOWS=1`: disable directional depth map only; retain
+  existing projected ground shadows.
+- `OPENTTD_NO_WATER_REFLECTIONS=1`: disable analytic reflections.
+- `OPENTTD_NO_SHADOWS=1`: disable both existing and GPU shadow features.
+- `OPENTTD_SIMPLE_MODELS=1`: use simpler model/track geometry.
+- `OPENTTD_TEXTURE_128=1`: use the existing 128×128 material arrays.
+
+Source integration checks and independent light-space ray and track
+ribbon bounds calculations passed. Full native Windows compilation,
+HLSL compilation/execution, visual correctness and performance are
+unverified. Check GPU initialization with `-d driver=1`; compare the same
+save with GPU shadows enabled/disabled. Inspect adjacent buildings at
+dawn/noon/dusk, shore water, railway curves and junctions, signals changing
+state, locomotive/wagon alignment, bridge railing order and CPU fallback.
