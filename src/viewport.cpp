@@ -132,6 +132,8 @@ struct StringSpriteToDraw {
 
 struct TileSpriteToDraw {
 	bool mesh = false; ///< Procedural ground instead of a sprite; x/y are world coordinates.
+	uint8_t mesh_bits = 0;
+	uint8_t mesh_background = 0;
 	SpriteID image;
 	PaletteID pal;
 	const SubSprite *sub;           ///< only draw a rectangular part of the sprite
@@ -185,6 +187,7 @@ struct IsometricModel {
 	size_t parent_index;
 	IsometricAssetKind kind;
 	uint8_t material;
+	uint8_t direction;
 };
 
 /** Data structure storing rendering information */
@@ -280,13 +283,13 @@ static bool IsRoadSurface(IsometricSurface surface)
 {
 	return surface == IsometricSurface::RoadX || surface == IsometricSurface::RoadY ||
 		surface == IsometricSurface::UrbanRoadX || surface == IsometricSurface::UrbanRoadY ||
-		surface == IsometricSurface::BareRoadX || surface == IsometricSurface::BareRoadY;
+		surface == IsometricSurface::BareRoadX || surface == IsometricSurface::BareRoadY || surface == IsometricSurface::RoadNetwork;
 }
 
 static bool IsRailSurface(IsometricSurface surface)
 {
 	return surface == IsometricSurface::RailX || surface == IsometricSurface::RailY ||
-		surface == IsometricSurface::BareRailX || surface == IsometricSurface::BareRailY;
+		surface == IsometricSurface::BareRailX || surface == IsometricSurface::BareRailY || surface == IsometricSurface::RailNetwork || surface == IsometricSurface::StationTrack;
 }
 
 bool AddIsometricGround(const TileInfo *ti, uint8_t density)
@@ -295,8 +298,12 @@ bool AddIsometricGround(const TileInfo *ti, uint8_t density)
 	const auto type = GetTileType(ti->tile);
 	const bool road = IsRoadSurface(static_cast<IsometricSurface>(density));
 	const bool rail = IsRailSurface(static_cast<IsometricSurface>(density));
+	const auto surface = static_cast<IsometricSurface>(density);
+	const bool water = surface == IsometricSurface::Sea || surface == IsometricSurface::Canal || surface == IsometricSurface::River;
 	if (road || rail) {
-		if (ti->tileh != SLOPE_FLAT || type != (road ? TileType::Road : TileType::Railway)) return false;
+		if (ti->tileh != SLOPE_FLAT || (type != (road ? TileType::Road : TileType::Railway) && !(surface == IsometricSurface::StationTrack && type == TileType::Station))) return false;
+	} else if (water) {
+		if (ti->tileh != SLOPE_FLAT || type != TileType::Water) return false;
 	} else if (type != TileType::Clear && type != TileType::Trees) {
 		return false;
 	}
@@ -311,6 +318,15 @@ bool AddIsometricGround(const TileInfo *ti, uint8_t density)
 bool AddIsometricSurface(const TileInfo *ti, IsometricSurface surface)
 {
 	return AddIsometricGround(ti, static_cast<uint8_t>(surface));
+}
+
+bool AddIsometricNetwork(const TileInfo *ti, IsometricSurface surface, uint8_t bits, uint8_t background)
+{
+	if (!AddIsometricSurface(ti,surface)) return false;
+	auto &ground = _vd.tile_sprites_to_draw.back();
+	ground.mesh_bits = bits;
+	ground.mesh_background = background;
+	return true;
 }
 
 TileHighlightData _thd;
@@ -872,7 +888,7 @@ bool AddIsometricModel(int x, int y, int z, const SpriteBounds &bounds, bool tre
 	return AddIsometricAsset(x, y, z, bounds, tree ? IsometricAssetKind::Tree : IsometricAssetKind::House, material);
 }
 
-bool AddIsometricAsset(int x, int y, int z, const SpriteBounds &bounds, IsometricAssetKind kind, uint8_t material)
+bool AddIsometricAsset(int x, int y, int z, const SpriteBounds &bounds, IsometricAssetKind kind, uint8_t material, uint8_t direction)
 {
 	if (!IsometricMeshEnabled() || _vd.combine_sprites != SpriteCombineMode::None || bounds.extent.x == 0 || bounds.extent.y == 0 || bounds.extent.z == 0) return false;
 	/* Moving casters need a separate expanded vehicle dirty-region path. */
@@ -882,7 +898,7 @@ bool AddIsometricAsset(int x, int y, int z, const SpriteBounds &bounds, Isometri
 	}
 	const size_t index = _vd.parent_sprites_to_draw.size();
 	AddSortableSpriteToDraw(SPR_EMPTY_BOUNDING_BOX, PAL_NONE, x, y, z, bounds);
-	if (_vd.parent_sprites_to_draw.size() != index) _vd.isometric_models.push_back({index, kind, material});
+	if (_vd.parent_sprites_to_draw.size() != index) _vd.isometric_models.push_back({index, kind, material, direction});
 	/* A clipped model is also handled: do not enqueue its fallback sprite. */
 	return true;
 }
@@ -1885,6 +1901,13 @@ static void DrawIsometricGround(const TileSpriteToDraw &ground)
 		case IsometricSurface::Sand: base = 37; surface = MaterialSurface::Earth; break;
 		case IsometricSurface::Snow: base = 13; surface = MaterialSurface::Snow; break;
 		case IsometricSurface::Field: base = 56; surface = MaterialSurface::Field; break;
+		case IsometricSurface::Sea: base = 156; surface = MaterialSurface::Water; break;
+		case IsometricSurface::Canal: base = 157; surface = MaterialSurface::Water; break;
+		case IsometricSurface::River: base = 99; surface = MaterialSurface::Water; break;
+		case IsometricSurface::RoadNetwork: case IsometricSurface::RailNetwork: case IsometricSurface::StationTrack:
+			if (ground.mesh_background == 1) { base = 35; surface = MaterialSurface::Earth; }
+			if (ground.mesh_background == 2) { base = 9; surface = MaterialSurface::Concrete; }
+			break;
 		case IsometricSurface::UrbanRoadX: case IsometricSurface::UrbanRoadY: base = 10; surface = MaterialSurface::Stone; break;
 		case IsometricSurface::BareRoadX: case IsometricSurface::BareRoadY:
 		case IsometricSurface::BareRailX: case IsometricSurface::BareRailY: base = 35; surface = MaterialSurface::Earth; break;
@@ -1892,6 +1915,53 @@ static void DrawIsometricGround(const TileSpriteToDraw &ground)
 	}
 	if (a.z == b.z && b.z == c.z && c.z == d.z) {
 		DrawMeshFace(std::array{a, b, c, d}, base, surface);
+		if (type == IsometricSurface::RoadNetwork || type == IsometricSurface::RailNetwork || type == IsometricSurface::StationTrack) {
+			auto vertex = [&](int u,int w) -> MeshVertex { return {x+u,y+w,a.z}; };
+			auto rect = [&](int u0,int v0,int u1,int v1,uint8_t colour,MaterialSurface mat) {
+				DrawMeshFace(std::array{vertex(u0,v0),vertex(u1,v0),vertex(u1,v1),vertex(u0,v1)},colour,mat);
+			};
+			if (type == IsometricSurface::RoadNetwork) {
+				/* Native RoadBit order: NW, SW, SE, NE. */
+				rect(3,3,13,13,5,MaterialSurface::Asphalt);
+				if (ground.mesh_bits & 1) rect(3,0,13,3,5,MaterialSurface::Asphalt);
+				if (ground.mesh_bits & 2) rect(13,3,16,13,5,MaterialSurface::Asphalt);
+				if (ground.mesh_bits & 4) rect(3,13,13,16,5,MaterialSurface::Asphalt);
+				if (ground.mesh_bits & 8) rect(0,3,3,13,5,MaterialSurface::Asphalt);
+				if (ground.mesh_bits == 10 || ground.mesh_bits == 5) {
+					if (ground.mesh_bits == 10) { rect(1,7,5,8,13,MaterialSurface::Solid); rect(9,7,13,8,13,MaterialSurface::Solid); }
+					else { rect(7,1,8,5,13,MaterialSurface::Solid); rect(7,9,8,13,13,MaterialSurface::Solid); }
+				}
+			} else {
+				/* Native Track order: X,Y,Upper,Lower,Left,Right. The 4 corner
+				 * tracks follow quadratic curves between the correct tile edges. */
+				static constexpr std::array<std::array<Point,3>,6> curves{{
+					{{{0,8},{8,8},{16,8}}}, {{{8,0},{8,8},{8,16}}},
+					{{{0,8},{0,0},{8,0}}}, {{{16,8},{16,16},{8,16}}},
+					{{{8,0},{16,0},{16,8}}}, {{{0,8},{0,16},{8,16}}}
+				}};
+				auto point = [&](Point p,int ox,int oy) { return vertex(std::clamp(p.x+ox,0,16),std::clamp(p.y+oy,0,16)); };
+				auto band = [&](Point p,Point q,int ox,int oy,int wx,int wy,uint8_t col,MaterialSurface mat) {
+					DrawMeshFace(std::array{point(p,ox-wx,oy-wy),point(q,ox-wx,oy-wy),point(q,ox+wx,oy+wy),point(p,ox+wx,oy+wy)},col,mat);
+				};
+				for (size_t track=0;track<curves.size();++track) {
+					if (!(ground.mesh_bits & (1u<<track))) continue;
+					const auto &c = curves[track];
+					Point p = c[0];
+					for (int i=1;i<=4;++i) {
+						const int j=4-i;
+						Point q{(j*j*c[0].x+2*j*i*c[1].x+i*i*c[2].x+8)/16,(j*j*c[0].y+2*j*i*c[1].y+i*i*c[2].y+8)/16};
+						const int dx=q.x-p.x,dy=q.y-p.y;
+						const int nx=dy==0?0:dy>0?-1:1,ny=dx==0?0:dx>0?1:-1;
+						band(p,q,0,0,nx*4,ny*4,8,MaterialSurface::Stone);
+						band(p,q,0,0,nx*3,ny*3,34,MaterialSurface::Wood);
+						band(p,q,nx*2,ny*2,nx,ny,12,MaterialSurface::Metal);
+						band(p,q,-nx*2,-ny*2,nx,ny,12,MaterialSurface::Metal);
+						p=q;
+					}
+				}
+			}
+			return;
+		}
 		const bool road = IsRoadSurface(type);
 		const bool rail = IsRailSurface(type);
 		if (!road && !rail) return;
@@ -1968,7 +2038,66 @@ static void DrawIsometricModel(const ParentSpriteToDraw &ps, const IsometricMode
 			DrawMeshFace(std::array{MeshVertex{u,y1,bottom}, MeshVertex{u+1,y1,bottom}, MeshVertex{u+1,y1,top}, MeshVertex{u,y1,top}}, glass, MaterialSurface::Glass);
 		}
 	};
-	if (model.kind >= IsometricAssetKind::Train) {
+	if (model.kind == IsometricAssetKind::Platform || model.kind == IsometricAssetKind::BridgeRailing || model.kind == IsometricAssetKind::Buoy) {
+		const bool buoy = model.kind == IsometricAssetKind::Buoy;
+		const uint8_t colour = buoy ? 164 : model.kind == IsometricAssetKind::Platform ? 10 : 7;
+		DrawMeshBox(x0,y0,z0,x1,y1,z1,colour-1,colour,colour+1,buoy ? MaterialSurface::PaintedMetal : MaterialSurface::Concrete,MaterialSurface::Concrete);
+		return;
+	}
+	if (model.kind == IsometricAssetKind::BridgeDeck || model.kind == IsometricAssetKind::BridgeRailDeck) {
+		DrawMeshBox(x0,y0,z0,x1,y1,z1,6,7,8,MaterialSurface::Concrete,MaterialSurface::Asphalt);
+		if (model.kind == IsometricAssetKind::BridgeRailDeck) {
+			const bool along_x = x1-x0 >= y1-y0;
+			auto strip = [&](int pos) {
+				if (along_x) DrawMeshFace(std::array{MeshVertex{x0,pos,z1},MeshVertex{x1,pos,z1},MeshVertex{x1,pos+1,z1},MeshVertex{x0,pos+1,z1}},12,MaterialSurface::Metal);
+				else DrawMeshFace(std::array{MeshVertex{pos,y0,z1},MeshVertex{pos+1,y0,z1},MeshVertex{pos+1,y1,z1},MeshVertex{pos,y1,z1}},12,MaterialSurface::Metal);
+			};
+			strip((along_x?y:x) - 2);
+			/* Correct centre in the perpendicular dimension. */
+			strip((along_x?y:x) + 2);
+		}
+		return;
+	}
+	if (model.kind == IsometricAssetKind::Train || model.kind == IsometricAssetKind::RoadVehicle ||
+			model.kind == IsometricAssetKind::Ship || model.kind == IsometricAssetKind::Aircraft) {
+		if (model.direction < 8) {
+			/* Direction is native screen compass; fit the oriented volume within
+			 * the native world-space sorting box, including diagonal turns. */
+			static constexpr std::array<Point,8> dirs{{{-1,-1},{-1,0},{-1,1},{0,1},{1,1},{1,0},{1,-1},{0,-1}}};
+			const Point d = dirs[model.direction];
+			const double inv = d.x != 0 && d.y != 0 ? 0.70710678118 : 1.0;
+			const double fx=d.x*inv,fy=d.y*inv;
+			const double cx=(x0+x1)*0.5,cy=(y0+y1)*0.5;
+			const double length = (model.direction&1) ? std::max(x1-x0,y1-y0)*0.48 : std::min(x1-x0,y1-y0)*0.60;
+			const double width = (model.direction&1) ? std::min(x1-x0,y1-y0)*0.44 : length*0.40;
+			auto vertex = [&](double u,double w,int z) -> MeshVertex {
+				return {std::clamp(static_cast<int>(std::lround(cx+u*fx-w*fy)),x0,x1),
+					std::clamp(static_cast<int>(std::lround(cy+u*fy+w*fx)),y0,y1),z};
+			};
+			auto prism = [&](double lo,double hi,double half,int bottom,int top,uint8_t col,MaterialSurface mat) {
+				if (top<=bottom) return;
+				const std::array<MeshVertex,4> roof{vertex(lo,-half,top),vertex(hi,-half,top),vertex(hi,half,top),vertex(lo,half,top)};
+				for (size_t i=0;i<4;++i) {
+					auto p=roof[i],q=roof[(i+1)&3];
+					/* CCW footprint; outward normal = (dy,-dx). */
+					if ((q.y-p.y)-(q.x-p.x)<=0) continue;
+					auto pb=p,qb=q; pb.z=bottom; qb.z=bottom;
+					DrawMeshFace(std::array{p,q,qb,pb},col,mat);
+				}
+				DrawMeshFace(roof,col,mat);
+			};
+			const int deck=std::min(z0+1,z1);
+			if (model.kind == IsometricAssetKind::Aircraft) {
+				prism(-length*0.25,length*0.25,length*0.75,z0,deck,12,MaterialSurface::PaintedMetal);
+				prism(-length,length,width*0.45,z0,z1,model.material,MaterialSurface::PaintedMetal);
+				prism(length*0.5,length,width*0.4,std::max(z0,z1-1),z1,19,MaterialSurface::Glass);
+			} else {
+				prism(-length,length,width,z0,deck,4,MaterialSurface::Metal);
+				prism(-length*0.92,length*0.92,width*0.88,deck,z1,model.material,MaterialSurface::PaintedMetal);
+				prism(length*0.35,length*0.9,width*0.86,std::max(deck,z1-1),z1,19,MaterialSurface::Glass);
+			}
+			return;
+		}
 		const int deck = std::min(z0 + 2, z1);
 		const uint8_t body = model.material;
 		DrawMeshBox(x0, y0, z0, x1, y1, deck, 3, 4, 5, MaterialSurface::Metal);
