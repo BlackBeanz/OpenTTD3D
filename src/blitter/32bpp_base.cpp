@@ -31,6 +31,11 @@ void Blitter_32bppBase::DrawLine(void *video, int x, int y, int x2, int y2, int 
 	});
 }
 
+void Blitter_32bppBase::DrawMaterialSpan(void *dst, int width, Colour colour, PixelColour)
+{
+	if (width > 0) std::fill_n(static_cast<Colour *>(dst), width, colour);
+}
+
 void Blitter_32bppBase::ApplyViewportLighting(void *dst, int width, int height, uint8_t red, uint8_t green, uint8_t blue)
 {
 	auto *row = static_cast<Colour *>(dst);
