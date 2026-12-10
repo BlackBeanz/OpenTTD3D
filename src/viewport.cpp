@@ -1958,7 +1958,8 @@ static const ShadedMaterial &GetShadedMaterial(MaterialSurface surface, uint8_t 
 		const auto &t=maps[v*side+u];
 		const Rgb albedo{byte(base_colour.r*t.albedo),byte(base_colour.g*t.albedo),byte(base_colour.b*t.albedo)};
 		const IsometricMaterials::PbrTexel texel{0,static_cast<int8_t>(std::lround(t.nx*127)),static_cast<int8_t>(std::lround(t.ny*127)),byte(t.roughness*255),byte(t.metallic*255),byte(t.ao*255)};
-		const Rgb rgb=pbr?IsometricPbr::Shade(albedo,texel,normal,tangent,light,std::sin(angle)):albedo;
+		static const bool reflection_disabled=std::getenv("OPENTTD_NO_WATER_REFLECTIONS")!=nullptr;
+		const Rgb rgb=pbr?IsometricPbr::Shade(albedo,texel,normal,tangent,light,std::sin(angle),surface==MaterialSurface::Water && !reflection_disabled):albedo;
 		it->second[i]=Colour(rgb.r,rgb.g,rgb.b);
 	}
 	return it->second;
@@ -2615,6 +2616,11 @@ static void DrawIsometricModel(const ParentSpriteToDraw &ps, const IsometricMode
 		const MeshVertex b{x1, y0, canopy}, c{x1, y1, canopy}, d{x0, y1, canopy}, tip{x, y, z1};
 		DrawMeshFace(std::array{b, c, tip}, 85, MaterialSurface::Grass);
 		DrawMeshFace(std::array{c, d, tip}, 91, MaterialSurface::Grass);
+		if(_mesh_shadow_capture!=nullptr) {
+			const MeshVertex a{x0,y0,canopy};
+			DrawMeshFace(std::array{a,b,tip},85,MaterialSurface::Grass);
+			DrawMeshFace(std::array{d,a,tip},91,MaterialSurface::Grass);
+		}
 		return;
 	}
 
