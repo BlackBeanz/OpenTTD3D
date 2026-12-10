@@ -2480,12 +2480,9 @@ static void DrawTile_Rail(TileInfo *ti)
 		/* Preserve native reservation indicators, foundations and complex track layouts. */
 		const bool simple_rail = ti->tileh == SLOPE_FLAT && GetRailType(ti->tile) == RAILTYPE_RAIL &&
 			!rti->UsesOverlay() && !_settings_client.gui.show_track_reservation &&
-			GetRailGroundType(ti->tile) <= RailGroundType::FenceHoriz2 &&
-			(rails == TrackBits{Track::X} || rails == TrackBits{Track::Y});
+			GetRailGroundType(ti->tile) <= RailGroundType::FenceHoriz2 && rails.Any();
 		const bool bare = GetRailGroundType(ti->tile) == RailGroundType::Barren;
-		const auto surface = rails.Test(Track::X) ? (bare ? IsometricSurface::BareRailX : IsometricSurface::RailX) :
-			(bare ? IsometricSurface::BareRailY : IsometricSurface::RailY);
-		if (!simple_rail || !AddIsometricSurface(ti, surface)) DrawTrackBits(ti, rails);
+		if (!simple_rail || !AddIsometricNetwork(ti, IsometricSurface::RailNetwork, rails.base(), bare ? 1 : 0)) DrawTrackBits(ti, rails);
 
 		if (_display_opt.Test(DisplayOption::FullDetail)) DrawTrackDetails(ti, rti, pal);
 
