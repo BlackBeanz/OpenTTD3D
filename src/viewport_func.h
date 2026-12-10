@@ -59,7 +59,7 @@ enum class IsometricIndustryForm : uint8_t { Generic, Mine, Power, Timber, Refin
 bool AddIsometricGround(const struct TileInfo *ti, uint8_t density);
 bool AddIsometricSurface(const struct TileInfo *ti, IsometricSurface surface);
 bool AddIsometricAsset(int x, int y, int z, const SpriteBounds &bounds, IsometricAssetKind kind, uint8_t material = 0, uint8_t direction = 0xFF);
-bool AddIsometricNetwork(const struct TileInfo *ti, IsometricSurface surface, uint8_t bits, uint8_t background);
+bool AddIsometricNetwork(const struct TileInfo *ti, IsometricSurface surface, uint8_t bits, uint8_t background, uint8_t reserved = 0);
 bool AddIsometricDepot(const struct TileInfo *ti, bool along_x, bool entrance_low);
 bool AddIsometricModel(int x, int y, int z, const SpriteBounds &bounds, bool tree, uint8_t material = 0);
 
