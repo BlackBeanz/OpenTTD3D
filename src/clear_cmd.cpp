@@ -69,7 +69,7 @@ static CommandCost ClearTile_Clear(TileIndex tile, DoCommandFlags flags)
  */
 void DrawClearLandTile(const TileInfo *ti, uint8_t density)
 {
-	DrawGroundSprite(_clear_land_sprites_grass[density] + SlopeToSpriteOffset(ti->tileh), PAL_NONE);
+	if (!AddIsometricGround(ti, density)) DrawGroundSprite(_clear_land_sprites_grass[density] + SlopeToSpriteOffset(ti->tileh), PAL_NONE);
 }
 
 /**
