@@ -61,3 +61,55 @@ Acceptance checklist (not yet run in the full engine):
 4. Compare completed and under-construction industries, transparency options, and NewGRF sprites.
 5. Compare paused and running FPS at normal and closest zoom, and repeat with `OPENTTD_NO_TEXTURES=1`.
 6. Compare day/night and shadows against phase 2, plus save/reload and classic mode.
+
+
+## Phase 4 — PBR material pipeline and expanded geometry
+
+Original 8×8 material patterns now have baked albedo, tangent-space normal,
+roughness, metallic and ambient-occlusion channels. The CPU mesh rasterizer
+evaluates linear-space Cook–Torrance GGX, Schlick Fresnel and Smith masking
+with the current visual sun direction and an approximate ambient sky term.
+Shaded texels are cached by material, base palette colour, quantized face
+basis and lighting phase (bounded at 2,048 entries). RGB spans use native
+32/40-bit blitters and clear their palette animation markers; 8-bit output
+uses the indexed texture path. Normal zoom and closer use PBR textures;
+strategic zoom retains inexpensive solid geometry. This is direct-light
+PBR, not GPU shader rendering, image-based lighting, reflections or a
+photorealistic external PBR texture library.
+
+New conversions:
+- Flat sea, river and canal water uses textured surface meshes and phase-driven
+  normal variation. Native shores, canal edges, lock/depot tiles and custom
+  water graphics are retained where appropriate.
+- Flat original roads now include curves, ends and junctions, with native
+  road-bit topology. Flat original rails include the six track geometries,
+  with ballast, sleepers and rails. Crossings between road and rail, non-flat
+  track/road, tramways, custom overlays and reservation visualization retain
+  their sprite paths.
+- Basic original train platforms, selected original airport terminals/towers,
+  buoys, standard road/rail depots (open sheds) and standard road/rail bridge
+  midsections use geometry. Native bridge ramps, pillars, tunnels, airport
+  runway markings, covered/custom stations and other specialized facilities
+  are still sprites.
+- Original road vehicles, trains and ships use all eight native orientations;
+  ordinary fixed-wing aircraft have simple fuselage/wing meshes. Helicopters,
+  aircraft shadow/rotor sprites, crashes, effects and NewGRF vehicles retain
+  native paths. Geometry is fitted to native sorting bounds except the small
+  centered plane model. Moving vehicle shadow projection is still deferred.
+
+Optional environment variables (set before launching):
+- `OPENTTD_NO_PBR=1`: retain palette-indexed textures.
+- `OPENTTD_NO_TEXTURES=1`: retain untextured geometry.
+- `OPENTTD_CLASSIC_GRAPHICS=1`: native sprite renderer.
+- Prior static lighting and shadow controls remain unchanged.
+
+Validation: a standalone material smoke test is provided at
+`tests/isometric_pbr_smoke.cpp`. From Developer PowerShell, use
+`cl /nologo /std:c++20 /EHsc tests\isometric_pbr_smoke.cpp /Fe:build-vs2026\isometric_pbr_smoke.exe`
+then run the resulting executable. The texture/profile data and isolated
+track-curve geometry were checked during development; the full OpenTTD
+build, standalone repository C++ material test and visual regression tests
+are still pending. Verify day/night, all zooms, PBR toggle, water edges,
+track curves, depot openings, road/rail bridge ordering, aircraft movement,
+transparency and custom content. Record normal/closest zoom FPS with PBR on
+and off before proceeding to a GPU-backed renderer.
