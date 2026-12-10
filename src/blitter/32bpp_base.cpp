@@ -31,6 +31,11 @@ void Blitter_32bppBase::DrawLine(void *video, int x, int y, int x2, int y2, int 
 	});
 }
 
+void Blitter_32bppBase::CopyMaterialSpan(void *dst, const Colour *src, int width)
+{
+	if (width > 0) std::copy_n(src,width,static_cast<Colour *>(dst));
+}
+
 void Blitter_32bppBase::DrawMaterialSpan(void *dst, int width, Colour colour, PixelColour)
 {
 	if (width > 0) std::fill_n(static_cast<Colour *>(dst), width, colour);
