@@ -586,6 +586,8 @@ add_files(
     vehiclelist.h
     vehiclelist_cmd.h
     vehiclelist_func.h
+    isometric_gpu.cpp
+    isometric_gpu.h
     viewport.cpp
     viewport_cmd.h
     viewport_func.h
