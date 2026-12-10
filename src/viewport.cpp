@@ -187,6 +187,7 @@ enum class IsometricCasterShape : uint8_t { Box, Conifer, Broadleaf, PitchedRoof
 struct IsometricCaster {
 	int x0, y0, z0, x1, y1, z1;
 	IsometricCasterShape shape=IsometricCasterShape::Box;
+	size_t parent_index=static_cast<size_t>(-1);
 };
 
 struct IsometricModel {
@@ -973,6 +974,7 @@ bool AddIsometricAsset(int x, int y, int z, const SpriteBounds &bounds, Isometri
 {
 	if (!IsometricMeshEnabled() || _vd.combine_sprites != SpriteCombineMode::None || bounds.extent.x == 0 || bounds.extent.y == 0 || bounds.extent.z == 0) return false;
 	if(kind==IsometricAssetKind::StreetLamp && IsometricNightLightsEnabled())_vd.isometric_lamps.push_back({x+bounds.origin.x,y+bounds.origin.y,z+bounds.origin.z});
+	const size_t caster_index=_vd.isometric_casters.size();
 	/* Moving casters need a separate expanded vehicle dirty-region path. */
 	if ((kind <= IsometricAssetKind::Industry || kind == IsometricAssetKind::DepotWall ||
 		(kind==IsometricAssetKind::TerrainRock && bounds.extent.z>=2)) && IsometricShadowsEnabled(_vd.dpi.zoom)) {
@@ -987,7 +989,10 @@ bool AddIsometricAsset(int x, int y, int z, const SpriteBounds &bounds, Isometri
 	const int extra = IsometricExtraHeight(z+bounds.origin.z+bounds.extent.z,anchor);
 	const size_t index = _vd.parent_sprites_to_draw.size();
 	AddSortableSpriteToDraw(SPR_EMPTY_BOUNDING_BOX, PAL_NONE, x, y, z, bounds,false,nullptr,extra*ZOOM_BASE);
-	if (_vd.parent_sprites_to_draw.size() != index) _vd.isometric_models.push_back({index, kind, material, direction, anchor});
+	if (_vd.parent_sprites_to_draw.size() != index) {
+		_vd.isometric_models.push_back({index,kind,material,direction,anchor});
+		if(_vd.isometric_casters.size()>caster_index)_vd.isometric_casters[caster_index].parent_index=index;
+	}
 	/* A clipped model is also handled: do not enqueue its fallback sprite. */
 	return true;
 }
@@ -2073,6 +2078,8 @@ static Point _mesh_uv_origin{};
 static int _mesh_depth_anchor=ISOMETRIC_NO_DEPTH_ANCHOR;
 static uint32_t _mesh_group=0;
 static bool _mesh_in_model=false;
+static std::vector<IsometricShadowVertex> *_mesh_shadow_capture=nullptr;
+static void DrawIsometricModel(const ParentSpriteToDraw &ps,const IsometricModel &model);
 static std::vector<PendingMeshFace> _pending_mesh_faces;
 static bool _isometric_gpu_failed=false;
 
@@ -2087,8 +2094,8 @@ static bool IsometricGpuEnabled()
 #endif
 }
 
-/* Closed proxy meshes are used because native sprites and the visible-face
- * mesh generator cannot yet supply complete world-space caster geometry. */
+/* Capture detailed mesh faces for visible static models; use closed proxy
+ * meshes for offscreen casters whose native parent has been clipped. */
 static void PrepareViewportShadowMap()
 {
 	static const bool disabled=std::getenv("OPENTTD_NO_GPU_SHADOWS")!=nullptr;
@@ -2110,6 +2117,17 @@ static void PrepareViewportShadowMap()
 		auto cap=[&](const std::array<V,4> &a){quad(a[0],a[1],a[2],a[3]);};
 		for(const auto &s:_vd.isometric_casters) {
 			if(vertices.size()>299900){vertices.clear();break;}
+			if(s.parent_index<_vd.parent_sprites_to_draw.size()) {
+				const auto it=std::lower_bound(_vd.isometric_models.begin(),_vd.isometric_models.end(),s.parent_index,
+					[](const IsometricModel &m,size_t index){return m.parent_index<index;});
+				if(it!=_vd.isometric_models.end() && it->parent_index==s.parent_index) {
+					AutoRestoreBackup capture(_mesh_shadow_capture,&vertices);
+					AutoRestoreBackup group(_mesh_group);
+					DrawIsometricModel(_vd.parent_sprites_to_draw[s.parent_index],*it);
+					if(vertices.size()>299900){vertices.clear();break;}
+					continue;
+				}
+			}
 			const float x0=float(s.x0),y0=float(s.y0),x1=float(s.x1),y1=float(s.y1),z0=float(s.z0);
 			const float z1=float(s.z1+(s.shape==IsometricCasterShape::Rock?0:IsometricExtraHeight(s.z1,s.z0)));
 			const float cx=(x0+x1)*.5f,cy=(y0+y1)*.5f,h=z1-z0;
@@ -2249,6 +2267,15 @@ static void DrawMeshFace(const std::array<MeshVertex,N> &original,uint8_t colour
 	static_assert(N==3 || N==4);
 	auto vertices=original;
 	for (auto &v:vertices) v.z+=IsometricExtraHeight(v.z,_mesh_depth_anchor);
+	if(_mesh_shadow_capture!=nullptr) {
+		/* Coplanar painted accents do not need to be separate casters. The
+		 * cap keeps prepass allocation bounded even on a dense city. */
+		if(_mesh_shadow_capture->size()>299900)return;
+		auto push=[&](size_t i){const auto &p=vertices[i];_mesh_shadow_capture->push_back({float(p.x),float(p.y),float(p.z)});};
+		push(0);push(1);push(2);
+		if constexpr(N==4){push(0);push(2);push(3);}
+		return;
+	}
 	std::array<Point,N> uv{};
 	if (_mesh_ground_uv) {
 		/* Natural terrain repeats over two tiles, reducing the obvious diamond
@@ -2301,7 +2328,7 @@ static void DrawMeshRingSides(const std::array<MeshVertex,8> &lower,const std::a
 	for(size_t i=0;i<8;++i) {
 		const size_t j=(i+1)%8;
 		const auto p=lower[i],q=lower[j];
-		if((q.y-p.y)-(q.x-p.x)<=0)continue;
+		if(_mesh_shadow_capture==nullptr && (q.y-p.y)-(q.x-p.x)<=0)continue;
 		const int shade=(q.y-p.y)>(p.x-q.x)?-1:0;
 		DrawMeshFace(std::array{lower[i],lower[j],upper[j],upper[i]},static_cast<uint8_t>(colour+shade),surface);
 	}
@@ -2525,6 +2552,11 @@ static void DrawMeshBox(int x0, int y0, int z0, int x1, int y1, int z1, uint8_t 
 	DrawMeshFace(std::array{b, e, f, c}, left, walls);
 	DrawMeshFace(std::array{c, f, g, d}, right, walls);
 	DrawMeshFace(std::array{a, b, c, d}, top, roof);
+	if(_mesh_shadow_capture!=nullptr) {
+		const MeshVertex h{x0,y0,z0};
+		DrawMeshFace(std::array{a,h,e,b},left,walls);
+		DrawMeshFace(std::array{d,g,h,a},right,walls);
+	}
 }
 
 static void DrawIsometricModel(const ParentSpriteToDraw &ps, const IsometricModel &model)
@@ -2566,7 +2598,7 @@ static void DrawIsometricModel(const ParentSpriteToDraw &ps, const IsometricMode
 					const auto ring=MeshRing(x0+inset,y0+inset,x1-inset,y1-inset,bottom);
 					for(size_t i=0;i<8;++i) {
 						const auto p=ring[i],q=ring[(i+1)%8];
-						if((q.y-p.y)-(q.x-p.x)>0)DrawMeshFace(std::array{p,q,MeshVertex{x,y,top}},static_cast<uint8_t>(88+tier),MaterialSurface::Grass);
+						if(_mesh_shadow_capture!=nullptr || (q.y-p.y)-(q.x-p.x)>0)DrawMeshFace(std::array{p,q,MeshVertex{x,y,top}},static_cast<uint8_t>(88+tier),MaterialSurface::Grass);
 					}
 				}
 			} else {
@@ -2883,6 +2915,7 @@ static void DrawIsometricModel(const ParentSpriteToDraw &ps, const IsometricMode
 		DrawMeshFace(std::array{a, b, r1, r0}, roof - 1, MaterialSurface::Roof);
 		DrawMeshFace(std::array{b, c, r1}, wall - 1, MaterialSurface::Brick);
 		DrawMeshFace(std::array{c, d, r0, r1}, roof, MaterialSurface::Roof);
+		if(_mesh_shadow_capture!=nullptr)DrawMeshFace(std::array{d,a,r0},wall-1,MaterialSurface::Brick);
 		if(detail) DrawMeshFace(std::array{MeshVertex{x0,y,z1},MeshVertex{x1,y,z1},MeshVertex{x1,y+1,z1-1},MeshVertex{x0,y+1,z1-1}},roof-2,MaterialSurface::Roof);
 	}
 }
