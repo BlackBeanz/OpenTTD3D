@@ -13,8 +13,13 @@ struct IsometricGpuVertex {
 	float nx,ny,nz,tx,ty,tz;
 	float palette,material,mode;
 	float depth; ///< Painter group plus local camera depth, 0 is nearest.
+	float wx,wy,wz; ///< World position for directional shadow sampling.
+	float receives_shadow;
 };
 struct IsometricGpuLight { float x,y,z,sun; };
+struct IsometricShadowVertex { float x,y,z; };
+/** Build a directional light-space depth map for this viewport. */
+bool PrepareIsometricGpuShadows(std::span<const IsometricShadowVertex> triangles, IsometricGpuLight light);
 
 /** Returns false before modifying the game framebuffer on any GPU failure.
  * The caller then replays the original CPU faces in order. */
