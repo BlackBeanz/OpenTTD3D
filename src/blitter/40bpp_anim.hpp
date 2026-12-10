@@ -28,6 +28,7 @@ public:
 	void Draw(Blitter::BlitterParams *bp, BlitterMode mode, ZoomLevel zoom) override;
 	void DrawColourMappingRect(void *dst, int width, int height, PaletteID pal) override;
 	void ApplyViewportLighting(void *dst, int width, int height, uint8_t red, uint8_t green, uint8_t blue) override;
+	void DrawMaterialSpan(void *dst, int width, Colour colour, PixelColour fallback) override;
 	Sprite *Encode(SpriteType sprite_type, const SpriteLoader::SpriteCollection &sprite, SpriteAllocator &allocator) override;
 	size_t BufferSize(uint width, uint height) override;
 	Blitter::PaletteAnimation UsePaletteAnimation() override;
