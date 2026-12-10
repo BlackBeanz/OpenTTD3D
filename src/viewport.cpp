@@ -68,6 +68,7 @@
 #include <cmath>
 #include "timer/timer_game_tick.h"
 #include "viewport_func.h"
+#include "table/isometric_materials.h"
 #include "station_base.h"
 #include "station_func.h"
 #include "waypoint_base.h"
@@ -180,7 +181,7 @@ struct IsometricCaster {
 
 struct IsometricModel {
 	size_t parent_index;
-	bool tree;
+	IsometricAssetKind kind;
 	uint8_t material;
 };
 
@@ -277,13 +278,24 @@ bool AddIsometricGround(const TileInfo *ti, uint8_t density)
 {
 	if (!IsometricMeshEnabled() || ti->tile == INVALID_TILE || _vd.foundation_part != FoundationPart::None) return false;
 	const auto type = GetTileType(ti->tile);
-	if (type != TileType::Clear && type != TileType::Trees) return false;
+	const bool road = density == static_cast<uint8_t>(IsometricSurface::RoadX) || density == static_cast<uint8_t>(IsometricSurface::RoadY);
+	const bool rail = density == static_cast<uint8_t>(IsometricSurface::RailX) || density == static_cast<uint8_t>(IsometricSurface::RailY);
+	if (road || rail) {
+		if (ti->tileh != SLOPE_FLAT || type != (road ? TileType::Road : TileType::Railway)) return false;
+	} else if (type != TileType::Clear && type != TileType::Trees) {
+		return false;
+	}
 	auto &ground = _vd.tile_sprites_to_draw.emplace_back();
 	ground.mesh = true;
 	ground.x = ti->x;
 	ground.y = ti->y;
 	ground.pal = density;
 	return true;
+}
+
+bool AddIsometricSurface(const TileInfo *ti, IsometricSurface surface)
+{
+	return AddIsometricGround(ti, static_cast<uint8_t>(surface));
 }
 
 TileHighlightData _thd;
@@ -842,14 +854,20 @@ void AddSortableSpriteToDraw(SpriteID image, PaletteID pal, int x, int y, int z,
 
 bool AddIsometricModel(int x, int y, int z, const SpriteBounds &bounds, bool tree, uint8_t material)
 {
+	return AddIsometricAsset(x, y, z, bounds, tree ? IsometricAssetKind::Tree : IsometricAssetKind::House, material);
+}
+
+bool AddIsometricAsset(int x, int y, int z, const SpriteBounds &bounds, IsometricAssetKind kind, uint8_t material)
+{
 	if (!IsometricMeshEnabled() || _vd.combine_sprites != SpriteCombineMode::None || bounds.extent.x == 0 || bounds.extent.y == 0 || bounds.extent.z == 0) return false;
-	if (IsometricShadowsEnabled(_vd.dpi.zoom)) {
+	/* Moving casters need a separate expanded vehicle dirty-region path. */
+	if (kind <= IsometricAssetKind::Industry && IsometricShadowsEnabled(_vd.dpi.zoom)) {
 		const int sx = x + bounds.origin.x, sy = y + bounds.origin.y, sz = z + bounds.origin.z;
 		_vd.isometric_casters.push_back({sx, sy, sz, sx + bounds.extent.x, sy + bounds.extent.y, sz + bounds.extent.z});
 	}
 	const size_t index = _vd.parent_sprites_to_draw.size();
 	AddSortableSpriteToDraw(SPR_EMPTY_BOUNDING_BOX, PAL_NONE, x, y, z, bounds);
-	if (_vd.parent_sprites_to_draw.size() != index) _vd.isometric_models.push_back({index, tree, material});
+	if (_vd.parent_sprites_to_draw.size() != index) _vd.isometric_models.push_back({index, kind, material});
 	/* A clipped model is also handled: do not enqueue its fallback sprite. */
 	return true;
 }
@@ -1698,8 +1716,66 @@ void ViewportSign::MarkDirty(ZoomLevel maxzoom) const
 /** Project real XYZ vertices into the existing fixed, orthographic game camera. */
 using MeshVertex = Coord3D<int>;
 
+using MaterialSurface = IsometricMaterials::Surface;
+
+/** Affine UV rasterization in projected screen space, clipped to the dirty DPI.
+ * Native palette blitter handles 8/32/40bpp and associated animation buffers.
+ * Runs of identical texels are batched. The solid polygon beneath closes
+ * rasterization cracks along shared edges and at terrain/sprite transitions. */
+static void DrawTexturedTriangle(std::array<Point, 3> p, std::array<Point, 3> uv,
+		uint8_t base, const IsometricMaterials::Texture &texture, const DrawPixelInfo &dp)
+{
+	for (auto &v : p) {
+		v.x = (v.x - dp.left) * 2;
+		v.y = (v.y - dp.top) * 2;
+	}
+	auto edge = [](Point a, Point b, int x, int y) -> int64_t {
+		return static_cast<int64_t>(b.x - a.x) * (y - a.y) - static_cast<int64_t>(b.y - a.y) * (x - a.x);
+	};
+	int64_t area = edge(p[0], p[1], p[2].x, p[2].y);
+	if (area == 0) return;
+	if (area < 0) {
+		std::swap(p[1], p[2]);
+		std::swap(uv[1], uv[2]);
+		area = -area;
+	}
+	const int x0 = std::max(0, std::min({p[0].x, p[1].x, p[2].x}) / 2);
+	const int y0 = std::max(0, std::min({p[0].y, p[1].y, p[2].y}) / 2);
+	const int x1 = std::min(dp.width, std::max({p[0].x, p[1].x, p[2].x}) / 2 + 1);
+	const int y1 = std::min(dp.height, std::max({p[0].y, p[1].y, p[2].y}) / 2 + 1);
+	if (x0 >= x1 || y0 >= y1) return;
+	auto *blitter = BlitterFactory::GetCurrentBlitter();
+	for (int y = y0; y < y1; ++y) {
+		int run_x = x0, run_colour = -1;
+		auto flush = [&](int end) {
+			/* Base-colour spans are already covered by the solid polygon. */
+			if (run_colour >= 0 && run_colour != base && end > run_x) {
+				blitter->DrawRect(blitter->MoveTo(dp.dst_ptr, run_x, y), end - run_x, 1, PixelColour{static_cast<uint8_t>(run_colour)});
+			}
+		};
+		for (int x = x0; x < x1; ++x) {
+			const int px = x * 2 + 1, py = y * 2 + 1;
+			const int64_t w0 = edge(p[1], p[2], px, py);
+			const int64_t w1 = edge(p[2], p[0], px, py);
+			const int64_t w2 = edge(p[0], p[1], px, py);
+			int colour = -1;
+			if (w0 >= 0 && w1 >= 0 && w2 >= 0) {
+				const auto u = static_cast<size_t>(std::clamp<int64_t>((w0 * uv[0].x + w1 * uv[1].x + w2 * uv[2].x) / area, 0, 7));
+				const auto v = static_cast<size_t>(std::clamp<int64_t>((w0 * uv[0].y + w1 * uv[1].y + w2 * uv[2].y) / area, 0, 7));
+				colour = std::clamp<int>(base + texture[v * 8 + u], 1, 215);
+			}
+			if (colour != run_colour) {
+				flush(x);
+				run_x = x;
+				run_colour = colour;
+			}
+		}
+		flush(x1);
+	}
+}
+
 template <size_t N>
-static void DrawMeshFace(const std::array<MeshVertex, N> &vertices, uint8_t colour)
+static void DrawMeshFace(const std::array<MeshVertex, N> &vertices, uint8_t colour, MaterialSurface surface = MaterialSurface::Solid)
 {
 	const ZoomLevel zoom = _cur_dpi->zoom;
 	DrawPixelInfo dp = *_cur_dpi;
@@ -1716,6 +1792,16 @@ static void DrawMeshFace(const std::array<MeshVertex, N> &vertices, uint8_t colo
 	}
 	AutoRestoreBackup dpi_backup(_cur_dpi, &dp);
 	GfxFillPolygon(projected, PixelColour{colour});
+	static const bool textures_disabled = std::getenv("OPENTTD_NO_TEXTURES") != nullptr;
+	/* Texture LOD: strategic zoom uses solid faces rather than noisy texels. */
+	if (textures_disabled || surface == MaterialSurface::Solid || zoom > ZoomLevel::Normal) return;
+	const auto &texture = IsometricMaterials::Get(surface);
+	if constexpr (N == 4) {
+		DrawTexturedTriangle({projected[0], projected[1], projected[2]}, {Point{0, 0}, Point{8, 0}, Point{8, 8}}, colour, texture, dp);
+		DrawTexturedTriangle({projected[0], projected[2], projected[3]}, {Point{0, 0}, Point{8, 8}, Point{0, 8}}, colour, texture, dp);
+	} else if constexpr (N == 3) {
+		DrawTexturedTriangle({projected[0], projected[1], projected[2]}, {Point{0, 0}, Point{8, 0}, Point{4, 8}}, colour, texture, dp);
+	}
 }
 
 /** Ground faces share map-corner heights; slope lighting is stable across zooms. */
@@ -1727,19 +1813,48 @@ static void DrawIsometricGround(const TileSpriteToDraw &ground)
 	const MeshVertex b{x + size, y, static_cast<int>(TilePixelHeightOutsideMap(tx + 1, ty))};
 	const MeshVertex c{x + size, y + size, static_cast<int>(TilePixelHeightOutsideMap(tx + 1, ty + 1))};
 	const MeshVertex d{x, y + size, static_cast<int>(TilePixelHeightOutsideMap(tx, ty + 1))};
-	const uint8_t base = ground.pal == 0 ? 35 : ground.pal == 1 ? 89 : 90;
+	uint8_t base = ground.pal == 0 ? 35 : ground.pal == 1 ? 90 : 91;
+	MaterialSurface surface = ground.pal == 0 ? MaterialSurface::Earth : MaterialSurface::Grass;
+	const auto type = static_cast<IsometricSurface>(ground.pal);
+	switch (type) {
+		case IsometricSurface::Rough: base = 90; surface = MaterialSurface::Earth; break;
+		case IsometricSurface::Rock: base = 8; surface = MaterialSurface::Stone; break;
+		case IsometricSurface::Sand: base = 37; surface = MaterialSurface::Earth; break;
+		case IsometricSurface::Snow: base = 13; surface = MaterialSurface::Snow; break;
+		case IsometricSurface::Field: base = 56; surface = MaterialSurface::Field; break;
+		default: break;
+	}
 	if (a.z == b.z && b.z == c.z && c.z == d.z) {
-		DrawMeshFace(std::array{a, b, c, d}, base);
+		DrawMeshFace(std::array{a, b, c, d}, base, surface);
+		const bool road = type == IsometricSurface::RoadX || type == IsometricSurface::RoadY;
+		const bool rail = type == IsometricSurface::RailX || type == IsometricSurface::RailY;
+		if (!road && !rail) return;
+		const bool along_x = type == IsometricSurface::RoadX || type == IsometricSurface::RailX;
+		/* Flat surface decals share the tile plane: no visible seams at edges. */
+		auto strip = [&](int u0, int v0, int u1, int v1, uint8_t col, MaterialSurface mat = MaterialSurface::Solid) {
+			auto vertex = [&](int u, int v) -> MeshVertex { return {x + (along_x ? u : v), y + (along_x ? v : u), a.z}; };
+			DrawMeshFace(std::array{vertex(u0,v0),vertex(u1,v0),vertex(u1,v1),vertex(u0,v1)}, col, mat);
+		};
+		if (road) {
+			strip(0, 2, size, 14, 8, MaterialSurface::Stone);
+			strip(0, 3, size, 13, 5, MaterialSurface::Asphalt);
+			for (int i = 1; i < size; i += 8) strip(i, 7, std::min(i + 4, size), 8, 13);
+		} else {
+			strip(0, 3, size, 13, 8, MaterialSurface::Stone);
+			for (int i = 0; i < size; i += 4) strip(i, 4, std::min(i + 2, size), 12, 34, MaterialSurface::Wood);
+			strip(0, 5, size, 6, 12);
+			strip(0, 10, size, 11, 12);
+		}
 		return;
 	}
 
 	/* Match the native terrain height at the tile centre. */
 	const int centre = GetSlopePixelZ(x + size / 2, y + size / 2, false);
-	auto face = [base](MeshVertex p, MeshVertex q, MeshVertex r) {
+	auto face = [base, surface](MeshVertex p, MeshVertex q, MeshVertex r) {
 		const int nx = (q.y - p.y) * (r.z - p.z) - (q.z - p.z) * (r.y - p.y);
 		const int ny = (q.z - p.z) * (r.x - p.x) - (q.x - p.x) * (r.z - p.z);
 		const int shade = nx + ny > 0 ? 1 : nx + ny < 0 ? -1 : 0;
-		DrawMeshFace(std::array{p, q, r}, static_cast<uint8_t>(base + shade));
+		DrawMeshFace(std::array{p, q, r}, static_cast<uint8_t>(base + shade), surface);
 	};
 	if (std::abs(a.z + c.z - centre * 2) <= std::abs(b.z + d.z - centre * 2)) {
 		face(a, b, c);
@@ -1751,13 +1866,14 @@ static void DrawIsometricGround(const TileSpriteToDraw &ground)
 }
 
 /** Draw a closed rectangular volume's three visible faces. */
-static void DrawMeshBox(int x0, int y0, int z0, int x1, int y1, int z1, uint8_t left, uint8_t right, uint8_t top)
+static void DrawMeshBox(int x0, int y0, int z0, int x1, int y1, int z1, uint8_t left, uint8_t right, uint8_t top,
+		MaterialSurface walls = MaterialSurface::Solid, MaterialSurface roof = MaterialSurface::Solid)
 {
 	const MeshVertex a{x0, y0, z1}, b{x1, y0, z1}, c{x1, y1, z1}, d{x0, y1, z1};
 	const MeshVertex e{x1, y0, z0}, f{x1, y1, z0}, g{x0, y1, z0};
-	DrawMeshFace(std::array{b, e, f, c}, left);
-	DrawMeshFace(std::array{c, f, g, d}, right);
-	DrawMeshFace(std::array{a, b, c, d}, top);
+	DrawMeshFace(std::array{b, e, f, c}, left, walls);
+	DrawMeshFace(std::array{c, f, g, d}, right, walls);
+	DrawMeshFace(std::array{a, b, c, d}, top, roof);
 }
 
 static void DrawIsometricModel(const ParentSpriteToDraw &ps, const IsometricModel &model)
@@ -1766,25 +1882,59 @@ static void DrawIsometricModel(const ParentSpriteToDraw &ps, const IsometricMode
 	const int y0 = ps.ymin, y1 = ps.ymax + 1;
 	const int z0 = ps.zmin, z1 = ps.zmax + 1;
 	const int x = (x0 + x1) / 2, y = (y0 + y1) / 2;
-	if (model.tree) {
+	if (model.kind == IsometricAssetKind::Tree) {
 		const int canopy = z0 + (z1 - z0) / 3;
-		DrawMeshBox(x - 1, y - 1, z0, x + 1, y + 1, canopy + 1, 33, 34, 35);
+		DrawMeshBox(x - 1, y - 1, z0, x + 1, y + 1, canopy + 1, 33, 34, 35, MaterialSurface::Wood);
 		const MeshVertex b{x1, y0, canopy}, c{x1, y1, canopy}, d{x0, y1, canopy}, tip{x, y, z1};
-		DrawMeshFace(std::array{b, c, tip}, 88);
-		DrawMeshFace(std::array{c, d, tip}, 90);
+		DrawMeshFace(std::array{b, c, tip}, 85, MaterialSurface::Grass);
+		DrawMeshFace(std::array{c, d, tip}, 91, MaterialSurface::Grass);
+		return;
+	}
+
+	/* Asset details remain within the original sprite sorting bounds. */
+	auto windows = [&](int bottom, int top, uint8_t glass, int spacing) {
+		if (_cur_dpi->zoom > ZoomLevel::Normal || top <= bottom) return;
+		for (int u = y0 + 1; u + 1 < y1; u += spacing) {
+			DrawMeshFace(std::array{MeshVertex{x1,u,bottom}, MeshVertex{x1,u+1,bottom}, MeshVertex{x1,u+1,top}, MeshVertex{x1,u,top}}, glass);
+		}
+		for (int u = x0 + 1; u + 1 < x1; u += spacing) {
+			DrawMeshFace(std::array{MeshVertex{u,y1,bottom}, MeshVertex{u+1,y1,bottom}, MeshVertex{u+1,y1,top}, MeshVertex{u,y1,top}}, glass);
+		}
+	};
+	if (model.kind >= IsometricAssetKind::Train) {
+		const int deck = std::min(z0 + 2, z1);
+		const uint8_t body = model.material;
+		DrawMeshBox(x0, y0, z0, x1, y1, deck, 3, 4, 5, MaterialSurface::Metal);
+		if (deck >= z1) return;
+		if (model.kind == IsometricAssetKind::Ship && x1 - x0 > 3 && y1 - y0 > 3) {
+			DrawMeshBox(x0, y0, deck, x1, y1, std::min(deck + 1, z1), body, body, 35);
+			if (deck + 1 < z1) DrawMeshBox(x0+1,y0+1,deck+1,x1-1,y1-1,z1,11,12,13,MaterialSurface::Metal);
+		} else {
+			DrawMeshBox(x0, y0, deck, x1, y1, z1, body, body, body, MaterialSurface::Metal);
+			windows(deck + 1, z1 - 1, 18, 3);
+		}
+		return;
+	}
+	if (model.kind == IsometricAssetKind::Industry) {
+		const int roof = std::max(z0 + 1, z1 - 2);
+		DrawMeshBox(x0,y0,z0,x1,y1,roof,73,75,76,MaterialSurface::Brick,MaterialSurface::Metal);
+		windows(z0+2,std::min(z0+5,roof),18,4);
+		if (roof < z1) DrawMeshBox(x0,y0,roof,x1,y1,z1,5,6,8,MaterialSurface::Metal,MaterialSurface::Metal);
 		return;
 	}
 
 	const uint8_t wall = static_cast<uint8_t>(35 + model.material % 3);
 	const bool pitched = z1 - z0 <= 24 && z1 - z0 >= 8 && x1 - x0 >= 5 && y1 - y0 >= 5;
 	const int eaves = pitched ? z1 - 4 : z1;
-	DrawMeshBox(x0, y0, z0, x1, y1, eaves, wall - 2, wall - 1, wall);
+	DrawMeshBox(x0, y0, z0, x1, y1, eaves, wall - 2, wall - 1, wall, MaterialSurface::Brick, MaterialSurface::Roof);
+	for (int floor = z0 + 2; floor + 2 < eaves; floor += 5) windows(floor, floor + 2, 19, 4);
 	if (pitched) {
 		const MeshVertex a{x0, y0, eaves}, b{x1, y0, eaves}, c{x1, y1, eaves}, d{x0, y1, eaves};
 		const MeshVertex r0{x0, y, z1}, r1{x1, y, z1};
-		DrawMeshFace(std::array{a, b, r1, r0}, 72);
-		DrawMeshFace(std::array{b, c, r1}, wall - 1);
-		DrawMeshFace(std::array{c, d, r0, r1}, 74);
+		const uint8_t roof = static_cast<uint8_t>(73 + model.material % 3);
+		DrawMeshFace(std::array{a, b, r1, r0}, roof - 1, MaterialSurface::Roof);
+		DrawMeshFace(std::array{b, c, r1}, wall - 1, MaterialSurface::Brick);
+		DrawMeshFace(std::array{c, d, r0, r1}, roof, MaterialSurface::Roof);
 	}
 }
 
