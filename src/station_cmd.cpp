@@ -3528,10 +3528,17 @@ static void DrawTile_Station(TileInfo *ti)
 		total_offset = 0;
 	}
 
+	bool mesh_terminal = false;
+	if (IsAirport(ti->tile) && GetAirportGfx(ti->tile) < NEW_AIRPORTTILE_OFFSET &&
+			(gfx == APT_BUILDING_1 || gfx == APT_BUILDING_2 || gfx == APT_BUILDING_3 || gfx == APT_ROUND_TERMINAL || gfx == APT_TOWER) &&
+			!IsInvisibilitySet(TransparencyOption::Buildings) && !IsTransparencySet(TransparencyOption::Buildings)) {
+		const auto seq = t->GetSequence();
+		if (seq.size() == 1) mesh_terminal = AddIsometricAsset(ti->x,ti->y,ti->z,seq.front(),IsometricAssetKind::House,static_cast<uint8_t>(gfx));
+	}
 	const bool mesh_buoy = IsBuoy(ti->tile) && GetCanalSprite(CanalFeature::Buoy,ti->tile) == 0 &&
 		!IsInvisibilitySet(TransparencyOption::Buildings) && !IsTransparencySet(TransparencyOption::Buildings) &&
 		AddIsometricAsset(ti->x,ti->y,ti->z,{{6,6,0},{4,4,5},{}},IsometricAssetKind::Buoy);
-	if (!mesh_buoy) DrawRailTileSeq(ti, t, TransparencyOption::Buildings, total_offset, relocation, palette);
+	if (!mesh_buoy && !mesh_terminal) DrawRailTileSeq(ti, t, TransparencyOption::Buildings, total_offset, relocation, palette);
 	DrawBridgeMiddle(ti, GetStationBlockedPillars(bridgeable_info, GetStationGfx(ti->tile)));
 }
 
