@@ -337,6 +337,34 @@ static bool IsRailSurface(IsometricSurface surface)
 		surface == IsometricSurface::BareRailX || surface == IsometricSurface::BareRailY || surface == IsometricSurface::RailNetwork || surface == IsometricSurface::StationTrack;
 }
 
+static bool IsometricDetailedModels();
+
+static uint32_t TerrainDetailSeed(int x,int y)
+{
+	uint32_t seed=static_cast<uint32_t>(x/TILE_SIZE)*73856093u^static_cast<uint32_t>(y/TILE_SIZE)*19349663u^0x9e3779b9u;
+	seed=(seed^(seed>>16))*0x7feb352du;
+	seed=(seed^(seed>>15))*0x846ca68bu;
+	return seed^(seed>>16);
+}
+
+static void AddIsometricTerrainDecorations(const TileInfo *ti,IsometricSurface surface,uint8_t density)
+{
+	static const bool disabled=std::getenv("OPENTTD_NO_TERRAIN_DETAILS")!=nullptr;
+	if(disabled || !IsometricDetailedModels() || ti->tileh!=SLOPE_FLAT || GetTileType(ti->tile)!=TileType::Clear)return;
+	const uint32_t seed=TerrainDetailSeed(ti->x,ti->y);
+	auto at=[&](int n){return 3+static_cast<int>((seed>>(n%24))%9);};
+	const bool rock=surface==IsometricSurface::Rock || surface==IsometricSurface::Rough;
+	const bool grass=density>=1 && density<=3 && (seed&7u)==0;
+	if(!rock && !grass)return;
+	const int count=surface==IsometricSurface::Rock?2:1;
+	for(int i=0;i<count;++i) {
+		const int x=ti->x+at(i*5),y=ti->y+at(i*5+9),r=surface==IsometricSurface::Rock?2:1;
+		const int h=rock?1+static_cast<int>((seed>>(i*4+3))%3):1;
+		const SpriteBounds bounds{{},{static_cast<uint8_t>(2*r),static_cast<uint8_t>(2*r),static_cast<uint8_t>(h)},{}};
+		AddIsometricAsset(x-r,y-r,ti->z,bounds,rock?IsometricAssetKind::TerrainRock:IsometricAssetKind::TerrainGrass);
+	}
+}
+
 bool AddIsometricGround(const TileInfo *ti, uint8_t density)
 {
 	if (!IsometricMeshEnabled() || ti->tile == INVALID_TILE || _vd.foundation_part != FoundationPart::None) return false;
@@ -357,6 +385,7 @@ bool AddIsometricGround(const TileInfo *ti, uint8_t density)
 	ground.x = ti->x;
 	ground.y = ti->y;
 	ground.pal = density;
+	if(type==TileType::Clear)AddIsometricTerrainDecorations(ti,surface,density);
 	return true;
 }
 
@@ -937,9 +966,10 @@ bool AddIsometricAsset(int x, int y, int z, const SpriteBounds &bounds, Isometri
 {
 	if (!IsometricMeshEnabled() || _vd.combine_sprites != SpriteCombineMode::None || bounds.extent.x == 0 || bounds.extent.y == 0 || bounds.extent.z == 0) return false;
 	/* Moving casters need a separate expanded vehicle dirty-region path. */
-	if ((kind <= IsometricAssetKind::Industry || kind == IsometricAssetKind::DepotWall) && IsometricShadowsEnabled(_vd.dpi.zoom)) {
+	if ((kind <= IsometricAssetKind::Industry || kind == IsometricAssetKind::DepotWall ||
+		(kind==IsometricAssetKind::TerrainRock && bounds.extent.z>=2)) && IsometricShadowsEnabled(_vd.dpi.zoom)) {
 		const int sx = x + bounds.origin.x, sy = y + bounds.origin.y, sz = z + bounds.origin.z;
-		IsometricCasterShape shape=IsometricCasterShape::Box;
+		IsometricCasterShape shape=kind==IsometricAssetKind::TerrainRock?IsometricCasterShape::Rock:IsometricCasterShape::Box;
 		if(kind==IsometricAssetKind::Tree)shape=material%3==0?IsometricCasterShape::Conifer:IsometricCasterShape::Broadleaf;
 		if(kind==IsometricAssetKind::House && bounds.extent.z>=8 && bounds.extent.z<=24 &&
 			bounds.extent.x>=5 && bounds.extent.y>=5 && material%4!=0)shape=IsometricCasterShape::PitchedRoof;
@@ -2222,32 +2252,18 @@ static void DrawMeshBevel(int x0,int y0,int z0,int x1,int y1,int z1,uint8_t colo
 }
 
 /** Deterministic terrain decoration: no extra map entities or RNG changes. */
-static void DrawIsometricTerrainDetail(int x,int y,int z,IsometricSurface type,MaterialSurface surface)
+static void DrawIsometricTerrainDetail(int x,int y,int z,IsometricSurface type)
 {
 	static const bool disabled=std::getenv("OPENTTD_NO_TERRAIN_DETAILS")!=nullptr;
 	if(disabled || !IsometricDetailedModels() || !IsValidTile(TileXY(x/TILE_SIZE,y/TILE_SIZE)) ||
 		GetTileType(TileXY(x/TILE_SIZE,y/TILE_SIZE))!=TileType::Clear)return;
 	AutoRestoreBackup detail_uv(_mesh_ground_uv,false);
-	const uint32_t seed=static_cast<uint32_t>(x)*73856093u^static_cast<uint32_t>(y)*19349663u;
-	const auto at=[&](int n){return 3+static_cast<int>((seed>>(n%24))%9);};
-	if(type==IsometricSurface::Rock || type==IsometricSurface::Rough) {
-		const int count=type==IsometricSurface::Rock?2:1;
-		for(int i=0;i<count;++i) {
-			const int px=x+at(i*5),py=y+at(i*5+9),r=type==IsometricSurface::Rock?2:1;
-			const int h=1+static_cast<int>((seed>>(i*4+3))%3);
-			DrawMeshBevel(px-r,py-r,z,px+r,py+r,z+h,8,MaterialSurface::Stone);
-			if(h>=2 && IsometricShadowsEnabled(_cur_dpi->zoom))_vd.isometric_casters.push_back({px-r,py-r,z,px+r,py+r,z+h,IsometricCasterShape::Rock});
-		}
-	} else if(type==IsometricSurface::Field) {
-		/* Raised crop rows terminate before the native fence line. */
-		for(int u=3;u<=12;u+=3) {
-			const MeshVertex a{x+u,y+2,z},b{x+u+1,y+2,z+1},c{x+u+1,y+14,z+1},d{x+u,y+14,z};
-			DrawMeshFace(std::array{a,b,c,d},55,MaterialSurface::Field);
-			DrawMeshFace(std::array{b,MeshVertex{x+u+2,y+2,z},MeshVertex{x+u+2,y+14,z},c},56,MaterialSurface::Field);
-		}
-	} else if(surface==MaterialSurface::Grass && (seed&7u)==0) {
-		const int px=x+at(0),py=y+at(11);
-		DrawMeshBevel(px-1,py-1,z,px+1,py+1,z+1,88,MaterialSurface::Grass);
+	if(type!=IsometricSurface::Field)return;
+	/* Raised crop rows terminate before the native fence line. */
+	for(int u=3;u<=12;u+=3) {
+		const MeshVertex a{x+u,y+2,z},b{x+u+1,y+2,z+1},c{x+u+1,y+14,z+1},d{x+u,y+14,z};
+		DrawMeshFace(std::array{a,b,c,d},55,MaterialSurface::Field);
+		DrawMeshFace(std::array{b,MeshVertex{x+u+2,y+2,z},MeshVertex{x+u+2,y+14,z},c},56,MaterialSurface::Field);
 	}
 }
 
@@ -2337,7 +2353,7 @@ static void DrawIsometricGround(const TileSpriteToDraw &ground)
 		const bool road = IsRoadSurface(type);
 		const bool rail = IsRailSurface(type);
 		if (!road && !rail) {
-			DrawIsometricTerrainDetail(x,y,a.z,type,surface);
+			DrawIsometricTerrainDetail(x,y,a.z,type);
 			return;
 		}
 		const bool along_x = type == IsometricSurface::RoadX || type == IsometricSurface::RailX ||
@@ -2405,6 +2421,11 @@ static void DrawIsometricModel(const ParentSpriteToDraw &ps, const IsometricMode
 	const int z0 = ps.zmin, z1 = ps.zmax + 1;
 	const int x = (x0 + x1) / 2, y = (y0 + y1) / 2;
 	const bool detail=IsometricDetailedModels();
+	if(model.kind==IsometricAssetKind::TerrainRock || model.kind==IsometricAssetKind::TerrainGrass) {
+		const bool rock=model.kind==IsometricAssetKind::TerrainRock;
+		DrawMeshBevel(x0,y0,z0,x1,y1,z1,rock?8:88,rock?MaterialSurface::Stone:MaterialSurface::Grass);
+		return;
+	}
 	if (model.kind == IsometricAssetKind::Tree) {
 		const int canopy = z0 + (z1 - z0) / 3;
 		if(detail && z1-z0>=8 && x1-x0>=4 && y1-y0>=4) {
