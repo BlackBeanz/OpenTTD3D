@@ -280,6 +280,13 @@ void Blitter_32bppAnim::Draw(Blitter::BlitterParams *bp, BlitterMode mode, ZoomL
 	}
 }
 
+void Blitter_32bppAnim::DrawMaterialSpan(void *dst, int width, Colour colour, PixelColour fallback)
+{
+	if (width <= 0) return;
+	Blitter_32bppBase::DrawMaterialSpan(dst, width, colour, fallback);
+	if (!_screen_disable_anim) std::fill_n(this->ScreenToAnimationBuffer(dst), width, uint16_t{0});
+}
+
 void Blitter_32bppAnim::ApplyViewportLighting(void *dst, int width, int height, uint8_t red, uint8_t green, uint8_t blue)
 {
 	if (_screen_disable_anim) {
