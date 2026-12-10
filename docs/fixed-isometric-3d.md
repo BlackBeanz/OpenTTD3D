@@ -113,3 +113,51 @@ are still pending. Verify day/night, all zooms, PBR toggle, water edges,
 track curves, depot openings, road/rail bridge ordering, aircraft movement,
 transparency and custom content. Record normal/closest zoom FPS with PBR on
 and off before proceeding to a GPU-backed renderer.
+
+
+## Phase 5 — hardware geometry and high-resolution PBR materials
+
+On MSVC Windows builds, the isometric viewport now batches contiguous faces
+into an offscreen Direct3D 11 hardware triangle renderer. The HLSL pixel shader
+evaluates the material BRDF, UV sampling and sunlight on the GPU. Native
+sprite draws, projected shadows and world colour grading remain explicit
+ordering barriers. GPU batches are composited into the existing game
+framebuffer through animation-safe RGB spans. This preserves native UI,
+sprite sorting, dirty regions and compatibility with existing video drivers.
+
+The default GPU material resolution is 64×64 per surface; set
+`OPENTTD_TEXTURE_128=1` before launch for 128×128. The deterministic generator
+creates original continuous albedo, normal, roughness, metalness and AO
+detail at the requested resolution rather than resizing the original 8×8
+patterns. Brick mortar, roof tiles, wood grain, water ripples and terrain noise
+have distinct height functions. Texture arrays have separate slices and full
+box-filtered mip chains (7 or 8 levels), sampled with trilinear filtering.
+Water scrolls periodically using the saved visual clock.
+
+GPU submission is enabled by default for 32-bit Windows output at normal
+zoom and closer. Batches below 24 faces use the original CPU 8×8 renderer
+to avoid a synchronous transfer for tiny runs. Distant zoom remains flat
+geometry. Device/driver initialization or rendering failure replays the
+batch on the CPU and disables GPU submission for the remainder of the
+session. Dedicated/non-MSVC platforms retain the software path.
+
+Environment switches (restart required):
+- `OPENTTD_TEXTURE_128=1`: high-resolution GPU materials.
+- `OPENTTD_CPU_MESH=1`: force software renderer.
+- `OPENTTD_GPU_FORCE=1`: submit even tiny batches for debugging (not a performance recommendation).
+- `OPENTTD_GPU_STATS=1`: report cumulative GPU/CPU batch counts, face counts and elapsed time through driver logging.
+- Existing PBR, texture, shadow and classic toggles continue to work.
+
+Test with `openttd.exe -d driver=1`. Successful initialization reports
+"Isometric GPU: D3D11 hardware mesh/PBR backend initialized" and the material
+resolution. Compare the same save, zoom, window dimensions and camera
+position with 64, 128 and forced CPU modes. Check panning, overlapping
+windows, mixed sprite/mesh ordering, water, shadows, animated palette
+sprites, screenshots and night lighting. Test standalone material generation:
+`cl /nologo /std:c++20 /EHsc tests\isometric_hd_smoke.cpp /Fe:build-vs2026\isometric_hd_smoke.exe`.
+
+The hardware path is still a hybrid: each GPU run incurs synchronous
+readback to support the existing CPU game framebuffer. It does not yet use
+a shared-device direct presentation path, persistent world chunk meshes,
+GPU shadows or a complete GPU sprite/UI compositor. Full Windows compilation,
+shader execution, smoke test execution and FPS comparisons are pending.
