@@ -1645,7 +1645,7 @@ static void DrawRoadBits(TileInfo *ti)
 		/* DrawFoundation() modifies ti. */
 	}
 
-	/* Keep junctions, roadworks, overlays and custom/tram networks native. */
+	/* Keep roadworks, overlays, slopes and custom/tram networks native. */
 	const bool simple_road = ti->tileh == SLOPE_FLAT && road_rt == ROADTYPE_ROAD && road_rti != nullptr &&
 		!road_rti->UsesOverlay() && tram.None() && road.Any() &&
 		!HasRoadWorks(ti->tile) && !IsOnSnowOrDesert(ti->tile);
@@ -1898,7 +1898,10 @@ static void DrawTile_Road(TileInfo *ti)
 				}
 			}
 
-			DrawRailTileSeq(ti, dts, TransparencyOption::Buildings, relocation, 0, palette);
+			const bool mesh_depot = default_gfx && road_rt == ROADTYPE_ROAD && tram_rt == INVALID_ROADTYPE && !rti->UsesOverlay() &&
+				!IsInvisibilitySet(TransparencyOption::Buildings) && !IsTransparencySet(TransparencyOption::Buildings) &&
+				AddIsometricDepot(ti,DiagDirToAxis(dir)==Axis::X,dir==DiagDirection::NE || dir==DiagDirection::NW);
+			if (!mesh_depot) DrawRailTileSeq(ti, dts, TransparencyOption::Buildings, relocation, 0, palette);
 			blocked_pillars = BRIDGEPILLARFLAGS_ALL;
 			break;
 		}
