@@ -1804,7 +1804,7 @@ static const ShadedMaterial &GetShadedMaterial(MaterialSurface surface, uint8_t 
 		const size_t index = surface == MaterialSurface::Water ? ((i + static_cast<size_t>(phase)*9) & 63) : i;
 		const auto &texel = maps[index];
 		const Colour palette = _cur_palette.palette[std::clamp<int>(base+texel.albedo,1,215)];
-		const Rgb rgb = Shade({palette.r,palette.g,palette.b},texel,normal,tangent,light,std::sin(angle));
+		const Rgb rgb = IsometricPbr::Shade({palette.r,palette.g,palette.b},texel,normal,tangent,light,std::sin(angle));
 		it->second[i] = Colour(rgb.r,rgb.g,rgb.b);
 	}
 	return it->second;
