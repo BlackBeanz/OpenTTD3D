@@ -2483,12 +2483,16 @@ static void DrawTile_Rail(TileInfo *ti)
 	if (IsPlainRail(ti->tile)) {
 		TrackBits rails = GetTrackBits(ti->tile);
 
-		/* Preserve native reservation indicators, non-flat foundations and custom rail types. */
-		const bool simple_rail = ti->tileh == SLOPE_FLAT && GetRailType(ti->tile) == RAILTYPE_RAIL &&
-			!rti->UsesOverlay() && !_settings_client.gui.show_track_reservation &&
-			GetRailGroundType(ti->tile) <= RailGroundType::FenceHoriz2 && rails.Any();
-		const bool bare = GetRailGroundType(ti->tile) == RailGroundType::Barren;
-		if (!simple_rail || !AddIsometricNetwork(ti, IsometricSurface::RailNetwork, rails.base(), bare ? 1 : 0)) DrawTrackBits(ti, rails);
+		/* The reservation display defaults to enabled. It must tint the
+		 * actual reserved tracks, not disable geometry for the entire map. */
+		const RailType railtype=GetRailType(ti->tile);
+		const bool simple_rail=ti->tileh==SLOPE_FLAT &&
+			(railtype==RAILTYPE_RAIL || railtype==RAILTYPE_ELECTRIC) &&
+			!rti->UsesOverlay() && GetRailGroundType(ti->tile)<=RailGroundType::FenceHoriz2 && rails.Any();
+		const bool bare=GetRailGroundType(ti->tile)==RailGroundType::Barren;
+		const TrackBits reserved=_game_mode!=GameMode::Menu && _settings_client.gui.show_track_reservation ?
+			GetRailReservationTrackBits(ti->tile) & rails : TrackBits{};
+		if(!simple_rail || !AddIsometricNetwork(ti,IsometricSurface::RailNetwork,rails.base(),bare?1:0,reserved.base()))DrawTrackBits(ti,rails);
 
 		if (_display_opt.Test(DisplayOption::FullDetail)) DrawTrackDetails(ti, rti, pal);
 
@@ -2601,7 +2605,7 @@ static void DrawTile_Rail(TileInfo *ti)
 
 		if (HasRailCatenaryDrawn(GetRailType(ti->tile))) DrawRailCatenary(ti);
 
-		const bool mesh_depot = depot_sprite == 0 && GetRailType(ti->tile) == RAILTYPE_RAIL && !rti->UsesOverlay() &&
+		const bool mesh_depot = depot_sprite == 0 && (GetRailType(ti->tile) == RAILTYPE_RAIL || GetRailType(ti->tile) == RAILTYPE_ELECTRIC) && !rti->UsesOverlay() &&
 			!IsInvisibilitySet(TransparencyOption::Buildings) && !IsTransparencySet(TransparencyOption::Buildings) &&
 			AddIsometricDepot(ti,DiagDirToAxis(dir)==Axis::X,dir==DiagDirection::NE || dir==DiagDirection::NW);
 		if (!mesh_depot) DrawRailTileSeq(ti, dts, TransparencyOption::Buildings, relocation, 0, pal);
