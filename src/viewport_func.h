@@ -53,7 +53,11 @@ void OffsetGroundSprite(int x, int y);
 /** Fixed-isometric procedural mesh viewport (client-side only). */
 bool IsometricMeshEnabled();
 void UpdateIsometricLighting();
+enum class IsometricSurface : uint8_t { Rough = 4, Rock, Sand, Snow, Field, RoadX, RoadY, RailX, RailY };
+enum class IsometricAssetKind : uint8_t { House, Tree, Industry, Train, RoadVehicle, Ship };
 bool AddIsometricGround(const struct TileInfo *ti, uint8_t density);
+bool AddIsometricSurface(const struct TileInfo *ti, IsometricSurface surface);
+bool AddIsometricAsset(int x, int y, int z, const SpriteBounds &bounds, IsometricAssetKind kind, uint8_t material = 0);
 bool AddIsometricModel(int x, int y, int z, const SpriteBounds &bounds, bool tree, uint8_t material = 0);
 
 void DrawGroundSprite(SpriteID image, PaletteID pal, const SubSprite *sub = nullptr, int extra_offs_x = 0, int extra_offs_y = 0);
