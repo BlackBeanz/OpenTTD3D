@@ -83,7 +83,7 @@ float4 PS(Vertex i) : SV_TARGET {
 	float3 T=safe_normal(i.t-N*dot(i.t,N),float3(1,0,0));
 	float3 B=safe_normal(cross(N,T),float3(0,1,0));
 	N=safe_normal(N+T*m.y+B*m.z,N);
-	float3 L=safe_normal(sunlight.xyz,float3(0,0,1)), V=normalize(float3(1,1,1));
+	float3 L=safe_normal(sunlight.xyz,float3(0,0,1)), V=normalize(float3(1,1,2));
 	float3 H=safe_normal(L+V,V);
 	float nl=saturate(dot(N,L)), nv=max(0.001,saturate(dot(N,V)));
 	float nh=saturate(dot(N,H)), vh=saturate(dot(V,H));
