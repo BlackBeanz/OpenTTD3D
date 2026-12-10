@@ -139,6 +139,7 @@ struct TileSpriteToDraw {
 	uint8_t mesh_bits = 0;
 	uint8_t mesh_background = 0;
 	uint8_t mesh_reserved = 0; ///< Native reservation bits, for optional visual tint.
+	uint8_t mesh_rail_style = 0; ///< 0 conventional, 1 monorail, 2 maglev.
 	SpriteID image;
 	PaletteID pal;
 	const SubSprite *sub;           ///< only draw a rectangular part of the sprite
@@ -374,6 +375,11 @@ static void AddIsometricTerrainDecorations(const TileInfo *ti,IsometricSurface s
 	}
 }
 
+bool IsometricPlanarSurface(const TileInfo *ti)
+{
+	return ti->tileh==SLOPE_FLAT || ti->tileh==SLOPE_NE || ti->tileh==SLOPE_NW || ti->tileh==SLOPE_SE || ti->tileh==SLOPE_SW;
+}
+
 bool AddIsometricGround(const TileInfo *ti, uint8_t density)
 {
 	if (!IsometricMeshEnabled() || ti->tile == INVALID_TILE || _vd.foundation_part != FoundationPart::None) return false;
@@ -383,7 +389,7 @@ bool AddIsometricGround(const TileInfo *ti, uint8_t density)
 	const auto surface = static_cast<IsometricSurface>(density);
 	const bool water = surface == IsometricSurface::Sea || surface == IsometricSurface::Canal || surface == IsometricSurface::River;
 	if (road || rail) {
-		if (ti->tileh != SLOPE_FLAT || (type != (road ? TileType::Road : TileType::Railway) && !(surface == IsometricSurface::StationTrack && type == TileType::Station))) return false;
+		if (!IsometricPlanarSurface(ti) || (type != (road ? TileType::Road : TileType::Railway) && !(surface == IsometricSurface::StationTrack && type == TileType::Station))) return false;
 	} else if (water) {
 		if (ti->tileh != SLOPE_FLAT || type != TileType::Water) return false;
 	} else if (type != TileType::Clear && type != TileType::Trees) {
@@ -403,13 +409,14 @@ bool AddIsometricSurface(const TileInfo *ti, IsometricSurface surface)
 	return AddIsometricGround(ti, static_cast<uint8_t>(surface));
 }
 
-bool AddIsometricNetwork(const TileInfo *ti, IsometricSurface surface, uint8_t bits, uint8_t background, uint8_t reserved)
+bool AddIsometricNetwork(const TileInfo *ti, IsometricSurface surface, uint8_t bits, uint8_t background, uint8_t reserved, uint8_t rail_style)
 {
 	if (!AddIsometricSurface(ti,surface)) return false;
 	auto &ground = _vd.tile_sprites_to_draw.back();
 	ground.mesh_bits = bits;
 	ground.mesh_background = background;
 	ground.mesh_reserved = reserved & bits;
+	ground.mesh_rail_style = rail_style;
 	return true;
 }
 
@@ -2394,16 +2401,22 @@ static void DrawIsometricGround(const TileSpriteToDraw &ground)
 		case IsometricSurface::RoadNetwork: case IsometricSurface::RailNetwork: case IsometricSurface::StationTrack:
 			if (ground.mesh_background == 1) { base = 35; surface = MaterialSurface::Earth; }
 			if (ground.mesh_background == 2) { base = 9; surface = MaterialSurface::Concrete; }
+			if (ground.mesh_background == 3) { base = 13; surface = MaterialSurface::Snow; }
+			if (ground.mesh_background == 4) { base = 37; surface = MaterialSurface::Earth; }
 			break;
 		case IsometricSurface::UrbanRoadX: case IsometricSurface::UrbanRoadY: base = 10; surface = MaterialSurface::Stone; break;
 		case IsometricSurface::BareRoadX: case IsometricSurface::BareRoadY:
 		case IsometricSurface::BareRailX: case IsometricSurface::BareRailY: base = 35; surface = MaterialSurface::Earth; break;
 		default: break;
 	}
-	if (a.z == b.z && b.z == c.z && c.z == d.z) {
+	const bool network=type==IsometricSurface::RoadNetwork || type==IsometricSurface::RailNetwork || type==IsometricSurface::StationTrack;
+	const bool flat=a.z==b.z && b.z==c.z && c.z==d.z;
+	/* Only native planar, foundation-free networks enter this path. */
+	if(flat || (network && a.z+c.z==b.z+d.z)) {
+		auto surface_z=[&](int u,int v) {return a.z+((b.z-a.z)*u+(d.z-a.z)*v)/size;};
 		DrawMeshFace(std::array{a, b, c, d}, base, surface);
 		if (type == IsometricSurface::RoadNetwork || type == IsometricSurface::RailNetwork || type == IsometricSurface::StationTrack) {
-			auto vertex = [&](int u,int w) -> MeshVertex { return {x+u,y+w,a.z}; };
+			auto vertex = [&](int u,int w) -> MeshVertex { return {x+u,y+w,surface_z(u,w)}; };
 			auto rect = [&](int u0,int v0,int u1,int v1,uint8_t colour,MaterialSurface mat) {
 				DrawMeshFace(std::array{vertex(u0,v0),vertex(u1,v0),vertex(u1,v1),vertex(u0,v1)},colour,mat);
 			};
@@ -2449,8 +2462,9 @@ static void DrawIsometricGround(const TileSpriteToDraw &ground)
 						s*s*p[0].y+2*s*t*p[1].y+t*t*p[2].y,-dy/len,dx/len};
 				};
 				auto at=[&](RailSample p,double offset,int elevation)->MeshVertex {
-					return {x+std::clamp(static_cast<int>(std::lround(p.x+p.nx*offset)),0,16),
-						y+std::clamp(static_cast<int>(std::lround(p.y+p.ny*offset)),0,16),a.z+elevation};
+					const int u=std::clamp(static_cast<int>(std::lround(p.x+p.nx*offset)),0,16);
+					const int v=std::clamp(static_cast<int>(std::lround(p.y+p.ny*offset)),0,16);
+					return {x+u,y+v,surface_z(u,v)+elevation};
 				};
 				auto ribbon=[&](RailSample p,RailSample q,double lo,double hi,int elevation,uint8_t col,MaterialSurface mat,bool sides) {
 					const auto p0=at(p,lo,elevation),p1=at(p,hi,elevation),q0=at(q,lo,elevation),q1=at(q,hi,elevation);
@@ -2470,8 +2484,8 @@ static void DrawIsometricGround(const TileSpriteToDraw &ground)
 							const double t0=double(k)/segments,t1=double(k+1)/segments;
 							const auto p=sample(curve,t0),q=sample(curve,t1);
 							if(stage==0) {
-								ribbon(p,q,-4,4,0,8,MaterialSurface::Stone,false);
-							}else if(stage==1 && (segments==4 || k%2==0)) {
+								ribbon(p,q,-4,4,0,8,ground.mesh_rail_style?MaterialSurface::Concrete:MaterialSurface::Stone,false);
+							}else if(stage==1 && ground.mesh_rail_style==0 && (segments==4 || k%2==0)) {
 								const auto s=sample(curve,t0+(t1-t0)*.20),e=sample(curve,t0+(t1-t0)*.85);
 								ribbon(s,e,-3,3,0,34,MaterialSurface::Wood,false);
 							}else if(stage==2) {
@@ -2481,8 +2495,15 @@ static void DrawIsometricGround(const TileSpriteToDraw &ground)
 								const bool reserved=(ground.mesh_reserved & (1u<<track))!=0;
 								const uint8_t colour=reserved?164:12;
 								const auto material=reserved?MaterialSurface::PaintedMetal:MaterialSurface::Metal;
-								ribbon(p,q,-3,-2,height,colour,material,detail);
-								ribbon(p,q,2,3,height,colour,material,detail);
+								if(ground.mesh_rail_style==1) {
+									ribbon(p,q,-1,1,height,reserved?164:10,reserved?MaterialSurface::PaintedMetal:MaterialSurface::Concrete,detail);
+								}else if(ground.mesh_rail_style==2) {
+									ribbon(p,q,-3,-1,height,colour,material,detail);
+									ribbon(p,q,1,3,height,colour,material,detail);
+								}else {
+									ribbon(p,q,-3,-2,height,colour,material,detail);
+									ribbon(p,q,2,3,height,colour,material,detail);
+								}
 							}
 						}
 					}
