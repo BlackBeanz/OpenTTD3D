@@ -114,6 +114,9 @@ public:
 	 */
 	virtual void DrawRect(void *video, int width, int height, PixelColour colour) = 0;
 
+	/** Draw a clipped RGB material span; indexed blitters use its fallback. */
+	virtual void DrawMaterialSpan(void *dst, int width, Colour, PixelColour fallback) { if (width > 0) this->DrawRect(dst, width, 1, fallback); }
+
 	/**
 	 * Draw a line with a given colour.
 	 * @param video The destination pointer (video-buffer).
