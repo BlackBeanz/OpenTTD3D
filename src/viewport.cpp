@@ -903,6 +903,29 @@ bool AddIsometricAsset(int x, int y, int z, const SpriteBounds &bounds, Isometri
 	return true;
 }
 
+/** Native depot ground remains visible through a three-sided shed. Each
+ * part has its own sorting bounds, so the roof can occlude entering vehicles. */
+bool AddIsometricDepot(const TileInfo *ti, bool along_x, bool entrance_low)
+{
+	if (!IsometricMeshEnabled() || _vd.combine_sprites != SpriteCombineMode::None || ti->tileh != SLOPE_FLAT) return false;
+	auto part = [&](int x,int y,int z,int w,int d,int h,IsometricAssetKind kind) {
+		SpriteBounds bounds{{static_cast<int8_t>(x),static_cast<int8_t>(y),static_cast<int8_t>(z)},
+			{static_cast<uint8_t>(w),static_cast<uint8_t>(d),static_cast<uint8_t>(h)},{}};
+		AddIsometricAsset(ti->x,ti->y,ti->z,bounds,kind);
+	};
+	if (along_x) {
+		part(0,1,0,16,2,8,IsometricAssetKind::DepotWall);
+		part(0,13,0,16,2,8,IsometricAssetKind::DepotWall);
+		part(entrance_low?14:0,3,0,2,10,8,IsometricAssetKind::DepotWall);
+	} else {
+		part(1,0,0,2,16,8,IsometricAssetKind::DepotWall);
+		part(13,0,0,2,16,8,IsometricAssetKind::DepotWall);
+		part(3,entrance_low?14:0,0,10,2,8,IsometricAssetKind::DepotWall);
+	}
+	part(0,0,8,16,16,3,IsometricAssetKind::DepotRoof);
+	return true;
+}
+
 /**
  * Starts a block of sprites, which are "combined" into a single bounding box.
  *
@@ -1953,7 +1976,9 @@ static void DrawIsometricGround(const TileSpriteToDraw &ground)
 						const int dx=q.x-p.x,dy=q.y-p.y;
 						const int nx=dy==0?0:dy>0?-1:1,ny=dx==0?0:dx>0?1:-1;
 						band(p,q,0,0,nx*4,ny*4,8,MaterialSurface::Stone);
-						band(p,q,0,0,nx*3,ny*3,34,MaterialSurface::Wood);
+						Point mid{(p.x+q.x)/2,(p.y+q.y)/2};
+						Point sleeper_end{mid.x+(dx>0?1:dx<0?-1:0),mid.y+(dy>0?1:dy<0?-1:0)};
+						band(mid,sleeper_end,0,0,nx*3,ny*3,34,MaterialSurface::Wood);
 						band(p,q,nx*2,ny*2,nx,ny,12,MaterialSurface::Metal);
 						band(p,q,-nx*2,-ny*2,nx,ny,12,MaterialSurface::Metal);
 						p=q;
@@ -2038,6 +2063,12 @@ static void DrawIsometricModel(const ParentSpriteToDraw &ps, const IsometricMode
 			DrawMeshFace(std::array{MeshVertex{u,y1,bottom}, MeshVertex{u+1,y1,bottom}, MeshVertex{u+1,y1,top}, MeshVertex{u,y1,top}}, glass, MaterialSurface::Glass);
 		}
 	};
+	if (model.kind == IsometricAssetKind::DepotWall || model.kind == IsometricAssetKind::DepotRoof) {
+		const bool roof = model.kind == IsometricAssetKind::DepotRoof;
+		DrawMeshBox(x0,y0,z0,x1,y1,z1,roof?5:73,roof?6:74,roof?8:75,
+			roof?MaterialSurface::Metal:MaterialSurface::Brick,roof?MaterialSurface::Metal:MaterialSurface::Concrete);
+		return;
+	}
 	if (model.kind == IsometricAssetKind::Platform || model.kind == IsometricAssetKind::BridgeRailing || model.kind == IsometricAssetKind::Buoy) {
 		const bool buoy = model.kind == IsometricAssetKind::Buoy;
 		const uint8_t colour = buoy ? 164 : model.kind == IsometricAssetKind::Platform ? 10 : 7;
