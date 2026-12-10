@@ -252,3 +252,42 @@ trees at tile boundaries, rocky terrain, farm rows/fences, slope seams,
 road/rail construction selection, moving vehicles, CPU/GPU material
 transitions and shadows at different times. Compare close/normal zoom FPS
 with detailed models enabled and disabled.
+
+
+## Phase 8 — industrial identity and nighttime streets
+
+The original static land-based industry mesh path now receives a visual
+family derived from the actual native industry type. At normal zoom and
+closer, sufficiently large original tiles use distinct bounded assemblies:
+mining headhouses, power/steel plants with stacks, timber and farm sheds,
+refinery/storage tanks, water towers, factory skylight roofs and civic
+buildings. Smaller tiles and distant zoom retain simpler geometry. Animated
+industry tiles, construction stages, water industries and NewGRF graphics
+retain their existing fallback. These are family-based procedural
+approximations, not individually authored models for every tile.
+
+Original roadside lamp positions on eligible flat unbridged streets now
+receive pole and lamp-head meshes, retaining transparency/visibility and
+native roadside placement rules. When the visual sun is below 0.12,
+deterministically selected residential and industry windows and the lamp
+heads use warm unshaded palette accents. On RGB output, clipped elliptical
+light pools brighten the ground after the projected shadow pass and before
+sorted vehicles and buildings. Each pool uses quadratic falloff and the
+native RGB copy path. Pools do not illuminate vertical surfaces, cast
+occlusion-aware light, or bypass the final global night colour grade.
+They are approximate local lights, not a deferred GPU light system.
+`OPENTTD_NO_NIGHT_LIGHTS=1` disables the new light effects.
+`OPENTTD_STATIC_LIGHTING=1` still fixes the world at noon.
+
+Complex slopes at close zoom are split into eight facets around the native
+centre height. Shared boundary midpoints are computed from the same
+corner heights, preserving tile boundaries and simulation topology.
+Distant zoom retains simpler triangulation. Lighting culling and dirty
+margins cover lamp pools even if projected shadows are disabled.
+
+Validation: source integration and independent model footprint tests
+passed. Full Windows compilation and in-game visual/performance testing
+remain pending. Inspect a range of native industry types, particularly
+small and large layouts, daytime and nighttime streetlights, overlapping
+light pools, transparency, slope edges, construction, and the same save
+with `OPENTTD_NO_NIGHT_LIGHTS=1` and `OPENTTD_SIMPLE_MODELS=1`.
