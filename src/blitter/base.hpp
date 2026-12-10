@@ -116,6 +116,7 @@ public:
 
 	/** Draw a clipped RGB material span; indexed blitters use its fallback. */
 	virtual void DrawMaterialSpan(void *dst, int width, Colour, PixelColour fallback) { if (width > 0) this->DrawRect(dst, width, 1, fallback); }
+	virtual void CopyMaterialSpan(void *dst, const Colour *src, int width) { for (int i=0;i<width;++i) this->DrawMaterialSpan(this->MoveTo(dst,i,0),1,src[i],PixelColour{}); }
 
 	/**
 	 * Draw a line with a given colour.
