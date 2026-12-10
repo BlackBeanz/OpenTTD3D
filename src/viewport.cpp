@@ -2570,6 +2570,18 @@ static void DrawIsometricModel(const ParentSpriteToDraw &ps, const IsometricMode
 	const int z0 = ps.zmin, z1 = ps.zmax + 1;
 	const int x = (x0 + x1) / 2, y = (y0 + y1) / 2;
 	const bool detail=IsometricDetailedModels();
+	if(model.kind==IsometricAssetKind::RailSignal) {
+		const int head=std::max(z0+1,z1-2);
+		DrawMeshBox(x0,y0,z0,x1,y1,head,6,7,8,MaterialSurface::Metal);
+		DrawMeshBox(x0,y0,head,x1,y1,z1,3,4,model.material,MaterialSurface::PaintedMetal);
+		const int top=std::min(z1,head+1);
+		if(model.direction==0 || model.direction==5 || model.direction==6)
+			DrawMeshFace(std::array{MeshVertex{x1,y0,head},MeshVertex{x1,y1,head},MeshVertex{x1,y1,top},MeshVertex{x1,y0,top}},model.material,MaterialSurface::Solid);
+		if(model.direction==2 || model.direction==4 || model.direction==6)
+			DrawMeshFace(std::array{MeshVertex{x0,y1,head},MeshVertex{x1,y1,head},MeshVertex{x1,y1,top},MeshVertex{x0,y1,top}},model.material,MaterialSurface::Solid);
+		DrawMeshFace(std::array{MeshVertex{x0,y0,z1},MeshVertex{x1,y0,z1},MeshVertex{x1,y1,z1},MeshVertex{x0,y1,z1}},model.material,MaterialSurface::Solid);
+		return;
+	}
 	if(model.kind==IsometricAssetKind::StreetLamp) {
 		const int head=std::max(z0+1,z1-2);
 		DrawMeshBox(x0,y0,z0,x0+1,y0+1,head,6,7,9,MaterialSurface::Metal);
