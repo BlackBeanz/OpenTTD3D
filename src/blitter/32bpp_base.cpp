@@ -31,6 +31,14 @@ void Blitter_32bppBase::DrawLine(void *video, int x, int y, int x2, int y2, int 
 	});
 }
 
+void Blitter_32bppBase::ApplyViewportLighting(void *dst, int width, int height, uint8_t red, uint8_t green, uint8_t blue)
+{
+	auto *row = static_cast<Colour *>(dst);
+	for (int y = 0; y < height; ++y, row += _screen.pitch) {
+		for (int x = 0; x < width; ++x) row[x] = TintViewportColour(row[x], red, green, blue);
+	}
+}
+
 void Blitter_32bppBase::DrawRect(void *video, int width, int height, PixelColour colour)
 {
 	Colour colour32 = LookupColourInPalette(colour.p);
