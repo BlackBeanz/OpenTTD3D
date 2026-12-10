@@ -54,11 +54,12 @@ void OffsetGroundSprite(int x, int y);
 bool IsometricMeshEnabled();
 void UpdateIsometricLighting();
 enum class IsometricSurface : uint8_t { Rough = 4, Rock, Sand, Snow, Field, RoadX, RoadY, RailX, RailY, UrbanRoadX, UrbanRoadY, BareRoadX, BareRoadY, BareRailX, BareRailY, Sea, Canal, River, RoadNetwork, RailNetwork, StationTrack };
-enum class IsometricAssetKind : uint8_t { House, Tree, Industry, Train, RoadVehicle, Ship, Aircraft, Platform, BridgeDeck, BridgeRailDeck, BridgeRailing, Buoy };
+enum class IsometricAssetKind : uint8_t { House, Tree, Industry, Train, RoadVehicle, Ship, Aircraft, Platform, BridgeDeck, BridgeRailDeck, BridgeRailing, Buoy, DepotWall, DepotRoof };
 bool AddIsometricGround(const struct TileInfo *ti, uint8_t density);
 bool AddIsometricSurface(const struct TileInfo *ti, IsometricSurface surface);
 bool AddIsometricAsset(int x, int y, int z, const SpriteBounds &bounds, IsometricAssetKind kind, uint8_t material = 0, uint8_t direction = 0xFF);
 bool AddIsometricNetwork(const struct TileInfo *ti, IsometricSurface surface, uint8_t bits, uint8_t background);
+bool AddIsometricDepot(const struct TileInfo *ti, bool along_x, bool entrance_low);
 bool AddIsometricModel(int x, int y, int z, const SpriteBounds &bounds, bool tree, uint8_t material = 0);
 
 void DrawGroundSprite(SpriteID image, PaletteID pal, const SubSprite *sub = nullptr, int extra_offs_x = 0, int extra_offs_y = 0);
