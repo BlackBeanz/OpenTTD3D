@@ -63,6 +63,8 @@
 #include "stdafx.h"
 #include "core/backup_type.hpp"
 #include "landscape.h"
+#include "gfx_func.h"
+#include <cstdlib>
 #include "viewport_func.h"
 #include "station_base.h"
 #include "station_func.h"
@@ -124,6 +126,7 @@ struct StringSpriteToDraw {
 };
 
 struct TileSpriteToDraw {
+	bool mesh = false; ///< Procedural ground instead of a sprite; x/y are world coordinates.
 	SpriteID image;
 	PaletteID pal;
 	const SubSprite *sub;           ///< only draw a rectangular part of the sprite
@@ -167,12 +170,20 @@ typedef std::vector<ChildScreenSpriteToDraw> ChildScreenSpriteToDrawVector;
 constexpr int LAST_CHILD_NONE = -1; ///< There is no last_child to fill.
 constexpr int LAST_CHILD_PARENT = -2; ///< Fill last_child of the most recent parent sprite.
 
+/** Procedural models use native world-space parent bounds and sort order. */
+struct IsometricModel {
+	size_t parent_index;
+	bool tree;
+	uint8_t material;
+};
+
 /** Data structure storing rendering information */
 struct ViewportDrawer {
 	DrawPixelInfo dpi;
 
 	StringSpriteToDrawVector string_sprites_to_draw;
 	TileSpriteToDrawVector tile_sprites_to_draw;
+	std::vector<IsometricModel> isometric_models;
 	ParentSpriteToDrawVector parent_sprites_to_draw;
 	ParentSpriteToSortVector parent_sprites_to_sort; ///< Parent sprite pointer array used for sorting
 	ChildScreenSpriteToDrawVector child_screen_sprites_to_draw;
@@ -190,6 +201,26 @@ struct ViewportDrawer {
 static bool MarkViewportDirty(const Viewport &vp, int left, int top, int right, int bottom);
 
 static ViewportDrawer _vd;
+
+bool IsometricMeshEnabled()
+{
+	/* Read once; this is a client-side visual option, not simulation state. */
+	static const bool enabled = std::getenv("OPENTTD_CLASSIC_GRAPHICS") == nullptr;
+	return enabled;
+}
+
+bool AddIsometricGround(const TileInfo *ti, uint8_t density)
+{
+	if (!IsometricMeshEnabled() || ti->tile == INVALID_TILE || _vd.foundation_part != FoundationPart::None) return false;
+	const auto type = GetTileType(ti->tile);
+	if (type != TileType::Clear && type != TileType::Trees) return false;
+	auto &ground = _vd.tile_sprites_to_draw.emplace_back();
+	ground.mesh = true;
+	ground.x = ti->x;
+	ground.y = ti->y;
+	ground.pal = density;
+	return true;
+}
 
 TileHighlightData _thd;
 static TileInfo _cur_ti;
@@ -743,6 +774,16 @@ void AddSortableSpriteToDraw(SpriteID image, PaletteID pal, int x, int y, int z,
 	_vd.last_child = LAST_CHILD_PARENT;
 
 	if (_vd.combine_sprites == SpriteCombineMode::Pending) _vd.combine_sprites = SpriteCombineMode::Active;
+}
+
+bool AddIsometricModel(int x, int y, int z, const SpriteBounds &bounds, bool tree, uint8_t material)
+{
+	if (!IsometricMeshEnabled() || _vd.combine_sprites != SpriteCombineMode::None || bounds.extent.x == 0 || bounds.extent.y == 0 || bounds.extent.z == 0) return false;
+	const size_t index = _vd.parent_sprites_to_draw.size();
+	AddSortableSpriteToDraw(SPR_EMPTY_BOUNDING_BOX, PAL_NONE, x, y, z, bounds);
+	if (_vd.parent_sprites_to_draw.size() != index) _vd.isometric_models.push_back({index, tree, material});
+	/* A clipped model is also handled: do not enqueue its fallback sprite. */
+	return true;
 }
 
 /**
@@ -1585,10 +1626,107 @@ void ViewportSign::MarkDirty(ZoomLevel maxzoom) const
 	}
 }
 
+/** Project real XYZ vertices into the existing fixed, orthographic game camera. */
+using MeshVertex = Coord3D<int>;
+
+template <size_t N>
+static void DrawMeshFace(const std::array<MeshVertex, N> &vertices, uint8_t colour)
+{
+	const ZoomLevel zoom = _cur_dpi->zoom;
+	DrawPixelInfo dp = *_cur_dpi;
+	dp.left = UnScaleByZoom(dp.left, zoom);
+	dp.top = UnScaleByZoom(dp.top, zoom);
+	dp.width = UnScaleByZoom(dp.width, zoom);
+	dp.height = UnScaleByZoom(dp.height, zoom);
+	dp.zoom = ZoomLevel::Min;
+	std::array<Point, N> projected{};
+	for (size_t i = 0; i < N; ++i) {
+		const auto &v = vertices[i];
+		const auto p = RemapCoords(v.x, v.y, v.z);
+		projected[i] = {UnScaleByZoom(p.x, zoom), UnScaleByZoom(p.y, zoom)};
+	}
+	AutoRestoreBackup dpi_backup(_cur_dpi, &dp);
+	GfxFillPolygon(projected, PixelColour{colour});
+}
+
+/** Ground faces share map-corner heights; slope lighting is stable across zooms. */
+static void DrawIsometricGround(const TileSpriteToDraw &ground)
+{
+	const int x = ground.x, y = ground.y, size = TILE_SIZE;
+	const int tx = x / size, ty = y / size;
+	const MeshVertex a{x, y, static_cast<int>(TilePixelHeightOutsideMap(tx, ty))};
+	const MeshVertex b{x + size, y, static_cast<int>(TilePixelHeightOutsideMap(tx + 1, ty))};
+	const MeshVertex c{x + size, y + size, static_cast<int>(TilePixelHeightOutsideMap(tx + 1, ty + 1))};
+	const MeshVertex d{x, y + size, static_cast<int>(TilePixelHeightOutsideMap(tx, ty + 1))};
+	const uint8_t base = ground.pal == 0 ? 35 : ground.pal == 1 ? 89 : 90;
+	if (a.z == b.z && b.z == c.z && c.z == d.z) {
+		DrawMeshFace(std::array{a, b, c, d}, base);
+		return;
+	}
+
+	/* Match the native terrain height at the tile centre. */
+	const int centre = GetSlopePixelZ(x + size / 2, y + size / 2, false);
+	auto face = [base](MeshVertex p, MeshVertex q, MeshVertex r) {
+		const int nx = (q.y - p.y) * (r.z - p.z) - (q.z - p.z) * (r.y - p.y);
+		const int ny = (q.z - p.z) * (r.x - p.x) - (q.x - p.x) * (r.z - p.z);
+		const int shade = nx + ny > 0 ? 1 : nx + ny < 0 ? -1 : 0;
+		DrawMeshFace(std::array{p, q, r}, static_cast<uint8_t>(base + shade));
+	};
+	if (std::abs(a.z + c.z - centre * 2) <= std::abs(b.z + d.z - centre * 2)) {
+		face(a, b, c);
+		face(a, c, d);
+	} else {
+		face(a, b, d);
+		face(b, c, d);
+	}
+}
+
+/** Draw a closed rectangular volume's three visible faces. */
+static void DrawMeshBox(int x0, int y0, int z0, int x1, int y1, int z1, uint8_t left, uint8_t right, uint8_t top)
+{
+	const MeshVertex a{x0, y0, z1}, b{x1, y0, z1}, c{x1, y1, z1}, d{x0, y1, z1};
+	const MeshVertex e{x1, y0, z0}, f{x1, y1, z0}, g{x0, y1, z0};
+	DrawMeshFace(std::array{b, e, f, c}, left);
+	DrawMeshFace(std::array{c, f, g, d}, right);
+	DrawMeshFace(std::array{a, b, c, d}, top);
+}
+
+static void DrawIsometricModel(const ParentSpriteToDraw &ps, const IsometricModel &model)
+{
+	const int x0 = ps.xmin, x1 = ps.xmax + 1;
+	const int y0 = ps.ymin, y1 = ps.ymax + 1;
+	const int z0 = ps.zmin, z1 = ps.zmax + 1;
+	const int x = (x0 + x1) / 2, y = (y0 + y1) / 2;
+	if (model.tree) {
+		const int canopy = z0 + (z1 - z0) / 3;
+		DrawMeshBox(x - 1, y - 1, z0, x + 1, y + 1, canopy + 1, 33, 34, 35);
+		const MeshVertex b{x1, y0, canopy}, c{x1, y1, canopy}, d{x0, y1, canopy}, tip{x, y, z1};
+		DrawMeshFace(std::array{b, c, tip}, 88);
+		DrawMeshFace(std::array{c, d, tip}, 90);
+		return;
+	}
+
+	const uint8_t wall = static_cast<uint8_t>(35 + model.material % 3);
+	const bool pitched = z1 - z0 <= 24 && z1 - z0 >= 8 && x1 - x0 >= 5 && y1 - y0 >= 5;
+	const int eaves = pitched ? z1 - 4 : z1;
+	DrawMeshBox(x0, y0, z0, x1, y1, eaves, wall - 2, wall - 1, wall);
+	if (pitched) {
+		const MeshVertex a{x0, y0, eaves}, b{x1, y0, eaves}, c{x1, y1, eaves}, d{x0, y1, eaves};
+		const MeshVertex r0{x0, y, z1}, r1{x1, y, z1};
+		DrawMeshFace(std::array{a, b, r1, r0}, 72);
+		DrawMeshFace(std::array{b, c, r1}, wall - 1);
+		DrawMeshFace(std::array{c, d, r0, r1}, 74);
+	}
+}
+
 static void ViewportDrawTileSprites(const TileSpriteToDrawVector *tstdv)
 {
 	for (const TileSpriteToDraw &ts : *tstdv) {
-		DrawSpriteViewport(ts.image, ts.pal, ts.x, ts.y, ts.sub);
+		if (ts.mesh) {
+			DrawIsometricGround(ts);
+		} else {
+			DrawSpriteViewport(ts.image, ts.pal, ts.x, ts.y, ts.sub);
+		}
 	}
 }
 
@@ -1719,7 +1857,14 @@ static void ViewportSortParentSprites(ParentSpriteToSortVector *psdv)
 static void ViewportDrawParentSprites(const ParentSpriteToSortVector *psd, const ChildScreenSpriteToDrawVector *csstdv)
 {
 	for (const ParentSpriteToDraw *ps : *psd) {
-		if (ps->image != SPR_EMPTY_BOUNDING_BOX) DrawSpriteViewport(ps->image, ps->pal, ps->x, ps->y, ps->sub);
+		if (ps->image != SPR_EMPTY_BOUNDING_BOX) {
+			DrawSpriteViewport(ps->image, ps->pal, ps->x, ps->y, ps->sub);
+		} else {
+			const size_t index = static_cast<size_t>(ps - _vd.parent_sprites_to_draw.data());
+			const auto it = std::lower_bound(_vd.isometric_models.begin(), _vd.isometric_models.end(), index,
+				[](const IsometricModel &model, size_t i) { return model.parent_index < i; });
+			if (it != _vd.isometric_models.end() && it->parent_index == index) DrawIsometricModel(*ps, *it);
+		}
 
 		int child_idx = ps->first_child;
 		while (child_idx >= 0) {
@@ -1873,6 +2018,7 @@ void ViewportDoDraw(const Viewport &vp, int left, int top, int right, int bottom
 
 	_vd.string_sprites_to_draw.clear();
 	_vd.tile_sprites_to_draw.clear();
+	_vd.isometric_models.clear();
 	_vd.parent_sprites_to_draw.clear();
 	_vd.parent_sprites_to_sort.clear();
 	_vd.child_screen_sprites_to_draw.clear();

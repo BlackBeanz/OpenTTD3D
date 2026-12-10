@@ -676,6 +676,21 @@ static void DrawTile_Trees(TileInfo *ti)
 	const PalSpriteID *s = _tree_layout_sprite[index];
 	const Coord2D<uint8_t> *d = _tree_layout_xy[GB(tmp, 2, 2)];
 
+	/* Mesh trees share the native deterministic tree positions and growth stages. */
+	if (IsometricMeshEnabled() && !IsTransparencySet(TransparencyOption::Trees) && GetTreeGround(ti->tile) == TreeGround::Grass) {
+		const uint count = GetTreeCount(ti->tile);
+		for (uint i = 0; i < count; ++i) {
+			const int x = ti->x + d[i].x;
+			const int y = ti->y + d[i].y;
+			const int z = GetSlopePixelZ(x, y, false);
+			const int growth = i == count - 1 ? to_underlying(GetTreeGrowth(ti->tile)) : 3;
+			const uint8_t height = static_cast<uint8_t>(growth < 3 ? 8 + growth * 5 : growth > 3 ? 15 : 24);
+			const SpriteBounds bounds{{}, {6, 6, height}, {}};
+			AddIsometricModel(x - 3, y - 3, z, bounds, true);
+		}
+		return;
+	}
+
 	/* combine trees into one sprite object */
 	StartSpriteCombine();
 

@@ -282,6 +282,11 @@ static void DrawTile_Town(TileInfo *ti)
 	/* Add a house on top of the ground? */
 	SpriteID image = dcts->building.sprite;
 	if (image != 0) {
+		/* Special buildings, construction and NewGRF houses retain their sprites. */
+		if (GetHouseType(ti->tile) < NEW_HOUSE_OFFSET && IsHouseCompleted(ti->tile) &&
+				HouseSpec::Get(house_id)->building_flags.Test(BuildingFlag::Size1x1) && dcts->draw_proc == 0 &&
+				!IsTransparencySet(TransparencyOption::Houses) &&
+				AddIsometricModel(ti->x, ti->y, ti->z, *dcts, false, static_cast<uint8_t>(house_id))) return;
 		AddSortableSpriteToDraw(image, dcts->building.pal, *ti, *dcts, IsTransparencySet(TransparencyOption::Houses));
 
 		if (IsTransparencySet(TransparencyOption::Houses)) return;
