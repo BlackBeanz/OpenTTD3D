@@ -65,6 +65,8 @@
 #include "landscape.h"
 #include "gfx_func.h"
 #include <cstdlib>
+#include <cmath>
+#include "timer/timer_game_tick.h"
 #include "viewport_func.h"
 #include "station_base.h"
 #include "station_func.h"
@@ -171,6 +173,11 @@ constexpr int LAST_CHILD_NONE = -1; ///< There is no last_child to fill.
 constexpr int LAST_CHILD_PARENT = -2; ///< Fill last_child of the most recent parent sprite.
 
 /** Procedural models use native world-space parent bounds and sort order. */
+/* A separate caster list keeps shadows visible when the model itself is clipped. */
+struct IsometricCaster {
+	int x0, y0, z0, x1, y1, z1;
+};
+
 struct IsometricModel {
 	size_t parent_index;
 	bool tree;
@@ -184,6 +191,7 @@ struct ViewportDrawer {
 	StringSpriteToDrawVector string_sprites_to_draw;
 	TileSpriteToDrawVector tile_sprites_to_draw;
 	std::vector<IsometricModel> isometric_models;
+	std::vector<IsometricCaster> isometric_casters;
 	ParentSpriteToDrawVector parent_sprites_to_draw;
 	ParentSpriteToSortVector parent_sprites_to_sort; ///< Parent sprite pointer array used for sorting
 	ChildScreenSpriteToDrawVector child_screen_sprites_to_draw;
@@ -207,6 +215,62 @@ bool IsometricMeshEnabled()
 	/* Read once; this is a client-side visual option, not simulation state. */
 	static const bool enabled = std::getenv("OPENTTD_CLASSIC_GRAPHICS") == nullptr;
 	return enabled;
+}
+
+/* 48 half-hour visual phases, 30 native game days per visual day.
+ * The saved simulation tick is authoritative; no clock or RNG is mutated. */
+static constexpr uint64_t VISUAL_DAY_TICKS = 30 * Ticks::DAY_TICKS;
+static constexpr int VISUAL_PHASES = 48;
+static constexpr int SHADOW_PADDING = 4 * TILE_SIZE * ZOOM_BASE;
+
+static int IsometricLightPhase()
+{
+	static const bool fixed = std::getenv("OPENTTD_STATIC_LIGHTING") != nullptr;
+	if (fixed || _game_mode != GameMode::Normal) return 24;
+	return static_cast<int>((TimerGameTick::counter % VISUAL_DAY_TICKS) * VISUAL_PHASES / VISUAL_DAY_TICKS + 16) % VISUAL_PHASES;
+}
+
+struct IsometricLighting {
+	uint8_t red, green, blue;
+	double shadow_x, shadow_y, sunlight;
+};
+
+static IsometricLighting GetIsometricLighting()
+{
+	const double angle = (IsometricLightPhase() - 12) * 6.283185307179586 / VISUAL_PHASES;
+	const double sun = std::sin(angle);
+	const double day = std::clamp((sun + 0.10) / 0.75, 0.0, 1.0);
+	const double smooth = day * day * (3.0 - 2.0 * day);
+	const double warm = sun > 0.0 ? std::clamp(1.0 - sun * 3.0, 0.0, 1.0) * smooth : 0.0;
+	const double length = std::clamp(1.15 - sun, 0.15, 1.0);
+	return {
+		static_cast<uint8_t>(82 + 173 * smooth),
+		static_cast<uint8_t>(100 + 155 * smooth - 20 * warm),
+		static_cast<uint8_t>(145 + 110 * smooth - 45 * warm),
+		-std::cos(angle) * length, 0.6 * length, sun
+	};
+}
+
+static bool IsometricShadowsEnabled(ZoomLevel zoom)
+{
+	static const bool disabled = std::getenv("OPENTTD_NO_SHADOWS") != nullptr;
+	return IsometricMeshEnabled() && !disabled && zoom <= ZoomLevel::Out4x;
+}
+
+void UpdateIsometricLighting()
+{
+	if (!IsometricMeshEnabled() || BlitterFactory::GetCurrentBlitter()->GetScreenDepth() == 0) return;
+	static int last_phase = -1;
+	const int phase = IsometricLightPhase();
+	if (phase == last_phase) return;
+	last_phase = phase;
+	/* Invalidate whole viewports, not the surrounding GUI. This prevents stale
+	 * strips of light when the map is scrolled or only partially repainted. */
+	for (const Window *w : Window::Iterate()) {
+		if (w->viewport == nullptr || w->IsShaded()) continue;
+		const auto &vp = *w->viewport;
+		MarkViewportDirty(vp, vp.virtual_left, vp.virtual_top, vp.virtual_left + vp.virtual_width, vp.virtual_top + vp.virtual_height);
+	}
 }
 
 bool AddIsometricGround(const TileInfo *ti, uint8_t density)
@@ -779,6 +843,10 @@ void AddSortableSpriteToDraw(SpriteID image, PaletteID pal, int x, int y, int z,
 bool AddIsometricModel(int x, int y, int z, const SpriteBounds &bounds, bool tree, uint8_t material)
 {
 	if (!IsometricMeshEnabled() || _vd.combine_sprites != SpriteCombineMode::None || bounds.extent.x == 0 || bounds.extent.y == 0 || bounds.extent.z == 0) return false;
+	if (IsometricShadowsEnabled(_vd.dpi.zoom)) {
+		const int sx = x + bounds.origin.x, sy = y + bounds.origin.y, sz = z + bounds.origin.z;
+		_vd.isometric_casters.push_back({sx, sy, sz, sx + bounds.extent.x, sy + bounds.extent.y, sz + bounds.extent.z});
+	}
 	const size_t index = _vd.parent_sprites_to_draw.size();
 	AddSortableSpriteToDraw(SPR_EMPTY_BOUNDING_BOX, PAL_NONE, x, y, z, bounds);
 	if (_vd.parent_sprites_to_draw.size() != index) _vd.isometric_models.push_back({index, tree, material});
@@ -1253,8 +1321,9 @@ static void ViewportAddLandscape()
 	assert(_vd.dpi.top <= _vd.dpi.top + _vd.dpi.height);
 	assert(_vd.dpi.left <= _vd.dpi.left + _vd.dpi.width);
 
-	Point upper_left = InverseRemapCoords(_vd.dpi.left, _vd.dpi.top);
-	Point upper_right = InverseRemapCoords(_vd.dpi.left + _vd.dpi.width, _vd.dpi.top);
+	const int shadow_pad = IsometricShadowsEnabled(_vd.dpi.zoom) ? SHADOW_PADDING : 0;
+	Point upper_left = InverseRemapCoords(_vd.dpi.left - shadow_pad, _vd.dpi.top - shadow_pad);
+	Point upper_right = InverseRemapCoords(_vd.dpi.left + _vd.dpi.width + shadow_pad, _vd.dpi.top - shadow_pad);
 
 	/* Transformations between tile coordinates and viewport rows/columns: See vp_column_row
 	 *   column = y - x
@@ -1272,7 +1341,7 @@ static void ViewportAddLandscape()
 	int left_column = (upper_left.y - upper_left.x) / (int)TILE_SIZE - 2;
 	int right_column = (upper_right.y - upper_right.x) / (int)TILE_SIZE + 2;
 
-	int potential_bridge_height = ZOOM_BASE * TILE_HEIGHT * _settings_game.construction.max_bridge_height;
+	int potential_bridge_height = ZOOM_BASE * TILE_HEIGHT * _settings_game.construction.max_bridge_height + shadow_pad;
 
 	/* Rows overlap with neighbouring rows by a half tile.
 	 * The first row that could possibly be visible is the row above upper_left (if it is at height 0).
@@ -1315,14 +1384,14 @@ static void ViewportAddLandscape()
 
 			int viewport_y = GetViewportY(tilecoord);
 
-			if (viewport_y + MAX_TILE_EXTENT_BOTTOM < _vd.dpi.top) {
+			if (viewport_y + MAX_TILE_EXTENT_BOTTOM + shadow_pad < _vd.dpi.top) {
 				/* The tile in this column is not visible yet.
 				 * Tiles in other columns may be visible, but we need more rows in any case. */
 				last_row = false;
 				continue;
 			}
 
-			int min_visible_height = viewport_y - (_vd.dpi.top + _vd.dpi.height);
+			int min_visible_height = viewport_y - (_vd.dpi.top + _vd.dpi.height + shadow_pad);
 			bool tile_visible = min_visible_height <= 0;
 
 			if (tile_type != TileType::Void) {
@@ -1719,6 +1788,83 @@ static void DrawIsometricModel(const ParentSpriteToDraw &ps, const IsometricMode
 	}
 }
 
+/** Ground-projected, clipped convex silhouettes. Shadows are composited before
+ * parent objects so they never cover vehicles, bridges or other models. */
+static void DrawIsometricShadows()
+{
+	if (_vd.isometric_casters.empty()) return;
+	const auto light = GetIsometricLighting();
+	if (light.sunlight <= 0.12) return;
+	const ZoomLevel zoom = _cur_dpi->zoom;
+	DrawPixelInfo dp = *_cur_dpi;
+	dp.left = UnScaleByZoom(dp.left, zoom);
+	dp.top = UnScaleByZoom(dp.top, zoom);
+	dp.width = UnScaleByZoom(dp.width, zoom);
+	dp.height = UnScaleByZoom(dp.height, zoom);
+	dp.zoom = ZoomLevel::Min;
+	AutoRestoreBackup dpi_backup(_cur_dpi, &dp);
+
+	const int max_x = static_cast<int>(Map::MaxX()) * TILE_SIZE - 1;
+	const int max_y = static_cast<int>(Map::MaxY()) * TILE_SIZE - 1;
+	if (max_x < 0 || max_y < 0) return;
+	auto project_ground = [=](int x, int y) {
+		x = std::clamp(x, 0, max_x);
+		y = std::clamp(y, 0, max_y);
+		const auto p = RemapCoords(x, y, GetSlopePixelZ(x, y, true));
+		return Point{UnScaleByZoom(p.x, zoom), UnScaleByZoom(p.y, zoom)};
+	};
+	auto cross = [](Point a, Point b, Point c) {
+		return static_cast<int64_t>(b.x - a.x) * (c.y - a.y) - static_cast<int64_t>(b.y - a.y) * (c.x - a.x);
+	};
+
+	for (const auto &caster : _vd.isometric_casters) {
+		const int height = std::min(caster.z1 - caster.z0, static_cast<int>(TILE_SIZE));
+		const int dx = static_cast<int>(std::lround(height * light.shadow_x));
+		const int dy = static_cast<int>(std::lround(height * light.shadow_y));
+		if (dx == 0 && dy == 0) continue;
+
+		std::array<Point, 8> points{
+			project_ground(caster.x0, caster.y0), project_ground(caster.x1, caster.y0),
+			project_ground(caster.x1, caster.y1), project_ground(caster.x0, caster.y1),
+			project_ground(caster.x0 + dx, caster.y0 + dy), project_ground(caster.x1 + dx, caster.y0 + dy),
+			project_ground(caster.x1 + dx, caster.y1 + dy), project_ground(caster.x0 + dx, caster.y1 + dy)
+		};
+		std::sort(points.begin(), points.end(), [](Point a, Point b) { return a.x < b.x || (a.x == b.x && a.y < b.y); });
+		std::array<Point, 16> hull{};
+		size_t n = 0;
+		for (const auto &p : points) {
+			while (n >= 2 && cross(hull[n - 2], hull[n - 1], p) <= 0) --n;
+			hull[n++] = p;
+		}
+		const size_t lower = n;
+		for (int i = static_cast<int>(points.size()) - 2; i >= 0; --i) {
+			const auto p = points[i];
+			while (n > lower && cross(hull[n - 2], hull[n - 1], p) <= 0) --n;
+			hull[n++] = p;
+		}
+		if (n > 3) GfxFillPolygon(std::span<const Point>(hull.data(), n - 1), PALETTE_TO_TRANSPARENT, FillRectMode::Recolour);
+	}
+}
+
+/** Colour-grade only the world buffer; labels and overlays are drawn later. */
+static void ApplyIsometricWorldLighting()
+{
+	if (!IsometricMeshEnabled()) return;
+	const auto light = GetIsometricLighting();
+	if (light.red == 255 && light.green == 255 && light.blue == 255) return;
+	const int width = UnScaleByZoom(_cur_dpi->width, _cur_dpi->zoom);
+	const int height = UnScaleByZoom(_cur_dpi->height, _cur_dpi->zoom);
+	if (width <= 0 || height <= 0) return;
+	auto *blitter = BlitterFactory::GetCurrentBlitter();
+	if (blitter->GetScreenDepth() == 8) {
+		/* Palette-only video uses its native darkening map as a compatibility path. */
+		const int passes = light.red < 120 ? 2 : light.red < 205 ? 1 : 0;
+		for (int i = 0; i < passes; ++i) blitter->DrawColourMappingRect(_cur_dpi->dst_ptr, width, height, PALETTE_TO_TRANSPARENT);
+	} else {
+		blitter->ApplyViewportLighting(_cur_dpi->dst_ptr, width, height, light.red, light.green, light.blue);
+	}
+}
+
 static void ViewportDrawTileSprites(const TileSpriteToDrawVector *tstdv)
 {
 	for (const TileSpriteToDraw &ts : *tstdv) {
@@ -1984,6 +2130,7 @@ void ViewportDoDraw(const Viewport &vp, int left, int top, int right, int bottom
 	DrawTextEffects(&_vd.dpi);
 
 	if (!_vd.tile_sprites_to_draw.empty()) ViewportDrawTileSprites(&_vd.tile_sprites_to_draw);
+	DrawIsometricShadows();
 
 	for (auto &psd : _vd.parent_sprites_to_draw) {
 		_vd.parent_sprites_to_sort.push_back(&psd);
@@ -1991,6 +2138,7 @@ void ViewportDoDraw(const Viewport &vp, int left, int top, int right, int bottom
 
 	_vp_sprite_sorter(&_vd.parent_sprites_to_sort);
 	ViewportDrawParentSprites(&_vd.parent_sprites_to_sort, &_vd.child_screen_sprites_to_draw);
+	ApplyIsometricWorldLighting();
 
 	if (_draw_bounding_boxes) ViewportDrawBoundingBoxes(&_vd.parent_sprites_to_sort);
 	if (_draw_dirty_blocks) ViewportDrawDirtyBlocks();
@@ -2019,6 +2167,7 @@ void ViewportDoDraw(const Viewport &vp, int left, int top, int right, int bottom
 	_vd.string_sprites_to_draw.clear();
 	_vd.tile_sprites_to_draw.clear();
 	_vd.isometric_models.clear();
+	_vd.isometric_casters.clear();
 	_vd.parent_sprites_to_draw.clear();
 	_vd.parent_sprites_to_sort.clear();
 	_vd.child_screen_sprites_to_draw.clear();
@@ -2277,11 +2426,12 @@ void ConstrainAllViewportsZoom()
 void MarkTileDirtyByTile(TileIndex tile, int bridge_level_offset, int tile_height_override)
 {
 	Point pt = RemapCoords(TileX(tile) * TILE_SIZE, TileY(tile) * TILE_SIZE, tile_height_override * TILE_HEIGHT);
+	const int pad = IsometricShadowsEnabled(ZoomLevel::Normal) ? SHADOW_PADDING : 0;
 	MarkAllViewportsDirty(
-			pt.x - MAX_TILE_EXTENT_LEFT,
-			pt.y - MAX_TILE_EXTENT_TOP - ZOOM_BASE * TILE_HEIGHT * bridge_level_offset,
-			pt.x + MAX_TILE_EXTENT_RIGHT,
-			pt.y + MAX_TILE_EXTENT_BOTTOM);
+			pt.x - MAX_TILE_EXTENT_LEFT - pad,
+			pt.y - MAX_TILE_EXTENT_TOP - ZOOM_BASE * TILE_HEIGHT * bridge_level_offset - pad,
+			pt.x + MAX_TILE_EXTENT_RIGHT + pad,
+			pt.y + MAX_TILE_EXTENT_BOTTOM + pad);
 }
 
 /**
