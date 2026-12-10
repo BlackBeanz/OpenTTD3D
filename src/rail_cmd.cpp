@@ -1925,6 +1925,12 @@ static void DrawSingleSignal(TileIndex tile, const RailTypeInfo *rti, Track trac
 	if (sprite != 0) {
 		sprite += image;
 	} else {
+		/* Preserve custom, semaphore and specialized signal indications.
+		 * Standard block signals keep native placement and live red/green state. */
+		if(type==SignalType::Block && variant==SignalVariant::Electric &&
+				!IsBridgeAbove(tile) && AddIsometricAsset(static_cast<int>(x),static_cast<int>(y),static_cast<int>(GetSafeSlopeZ(x,y,track)),
+				{{},{1,1,BB_HEIGHT_UNDER_BRIDGE},{}},IsometricAssetKind::RailSignal,
+				condition==SignalState::Green?86:164,static_cast<uint8_t>(image)))return;
 		/* Normal electric signals are stored in a different sprite block than all other signals. */
 		sprite = (type == SignalType::Block && variant == SignalVariant::Electric) ? SPR_ORIGINAL_SIGNALS_BASE : SPR_SIGNALS_BASE - 16;
 		sprite += to_underlying(type) * 16 + to_underlying(variant) * 64 + image * 2 + to_underlying(condition) + (type >= SignalType::Path ? 64 : 0);
