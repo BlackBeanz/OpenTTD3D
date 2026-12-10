@@ -1658,8 +1658,10 @@ void DrawBridgeMiddle(const TileInfo *ti, BridgePillarFlags blocked_pillars)
 	 * custom deck layouts, catenary and reservation overlays. */
 	const bool plain_road = transport_type == TransportType::Road && GetRoadTypeRoad(rampsouth) == ROADTYPE_ROAD &&
 		GetRoadTypeTram(rampsouth) == INVALID_ROADTYPE && !GetRoadTypeInfo(ROADTYPE_ROAD)->UsesOverlay();
-	const bool plain_rail = transport_type == TransportType::Rail && GetRailType(rampsouth) == RAILTYPE_RAIL &&
-		!GetRailTypeInfo(RAILTYPE_RAIL)->UsesOverlay() && !_settings_client.gui.show_track_reservation;
+	const bool plain_rail = transport_type == TransportType::Rail &&
+		(GetRailType(rampsouth)==RAILTYPE_RAIL || GetRailType(rampsouth)==RAILTYPE_ELECTRIC) &&
+		!GetRailTypeInfo(GetRailType(rampsouth))->UsesOverlay() &&
+		!(_game_mode!=GameMode::Menu && _settings_client.gui.show_track_reservation && HasTunnelBridgeReservation(rampnorth));
 	if (!is_custom_layout && (plain_road || plain_rail) &&
 		!IsInvisibilitySet(TransparencyOption::Bridges) && !IsTransparencySet(TransparencyOption::Bridges)) {
 		const auto kind = plain_rail ? IsometricAssetKind::BridgeRailDeck : IsometricAssetKind::BridgeDeck;
@@ -1669,6 +1671,7 @@ void DrawBridgeMiddle(const TileInfo *ti, BridgePillarFlags blocked_pillars)
 			const SpriteBounds near = axis == Axis::X ? SpriteBounds{{0,14,0},{16,1,2},{}} : SpriteBounds{{14,0,0},{1,16,2},{}};
 			AddIsometricAsset(x,y,bridge_z,far,IsometricAssetKind::BridgeRailing);
 			AddIsometricAsset(x,y,bridge_z,near,IsometricAssetKind::BridgeRailing);
+			if (plain_rail && HasRailCatenaryDrawn(GetRailType(rampsouth))) DrawRailCatenaryOnBridge(ti);
 			if (!blocked_pillars.Any(pillars)) DrawBridgePillars(psid[2],ti,axis,drawfarpillar,x+(axis==Axis::Y?12:0),y+(axis==Axis::X?12:0),z);
 			return;
 		}
