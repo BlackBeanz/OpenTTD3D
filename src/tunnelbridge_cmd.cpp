@@ -1626,7 +1626,7 @@ void DrawBridgeMiddle(const TileInfo *ti, BridgePillarFlags blocked_pillars)
 	TransportType transport_type = GetTunnelBridgeTransportType(rampsouth);
 	Axis axis = GetBridgeAxis(ti->tile);
 	BridgePillarFlags pillars;
-	bool is_custom_layout; // Set if rail/road bridge uses a custom layout.
+	bool is_custom_layout = false; // Set if rail/road bridge uses a custom layout.
 
 	uint base_offset = GetBridgeMiddleAxisBaseOffset(axis);
 	std::span<const PalSpriteID> psid;
@@ -1653,6 +1653,26 @@ void DrawBridgeMiddle(const TileInfo *ti, BridgePillarFlags blocked_pillars)
 
 	/* Add a bounding box that separates the bridge from things below it. */
 	AddSortableSpriteToDraw(SPR_EMPTY_BOUNDING_BOX, PAL_NONE, x, y, bridge_z - TILE_HEIGHT + BB_Z_SEPARATOR, {{}, {TILE_SIZE, TILE_SIZE, 1}, {}});
+
+	/* Simple standard bridge midsections. Preserve native ramps, pillars,
+	 * custom deck layouts, catenary and reservation overlays. */
+	const bool plain_road = transport_type == TransportType::Road && GetRoadTypeRoad(rampsouth) == ROADTYPE_ROAD &&
+		GetRoadTypeTram(rampsouth) == INVALID_ROADTYPE && !GetRoadTypeInfo(ROADTYPE_ROAD)->UsesOverlay();
+	const bool plain_rail = transport_type == TransportType::Rail && GetRailType(rampsouth) == RAILTYPE_RAIL &&
+		!GetRailTypeInfo(RAILTYPE_RAIL)->UsesOverlay() && !_settings_client.gui.show_track_reservation;
+	if (!is_custom_layout && (plain_road || plain_rail) &&
+		!IsInvisibilitySet(TransparencyOption::Bridges) && !IsTransparencySet(TransparencyOption::Bridges)) {
+		const auto kind = plain_rail ? IsometricAssetKind::BridgeRailDeck : IsometricAssetKind::BridgeDeck;
+		const SpriteBounds deck = axis == Axis::X ? SpriteBounds{{0,1,0},{16,14,2},{}} : SpriteBounds{{1,0,0},{14,16,2},{}};
+		if (AddIsometricAsset(x,y,static_cast<int>(bridge_z)-2,deck,kind)) {
+			const SpriteBounds far = axis == Axis::X ? SpriteBounds{{0,1,0},{16,1,2},{}} : SpriteBounds{{1,0,0},{1,16,2},{}};
+			const SpriteBounds near = axis == Axis::X ? SpriteBounds{{0,14,0},{16,1,2},{}} : SpriteBounds{{14,0,0},{1,16,2},{}};
+			AddIsometricAsset(x,y,bridge_z,far,IsometricAssetKind::BridgeRailing);
+			AddIsometricAsset(x,y,bridge_z,near,IsometricAssetKind::BridgeRailing);
+			if (!blocked_pillars.Any(pillars)) DrawBridgePillars(psid[2],ti,axis,drawfarpillar,x+(axis==Axis::Y?12:0),y+(axis==Axis::X?12:0),z);
+			return;
+		}
+	}
 
 	/* Draw Trambits as SpriteCombine */
 	if (transport_type == TransportType::Road || transport_type == TransportType::Rail) StartSpriteCombine();
