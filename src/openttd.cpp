@@ -1374,6 +1374,7 @@ void GameLoop()
 		StateGameLoop();
 	}
 
+	UpdateIsometricLighting();
 	if (_pause_mode.None() && _display_opt.Test(DisplayOption::FullAnimation)) DoPaletteAnimations();
 
 	SoundDriver::GetInstance()->MainLoop();
