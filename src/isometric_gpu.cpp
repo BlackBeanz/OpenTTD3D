@@ -9,7 +9,10 @@
 #include "library_loader.h"
 #include "palette_func.h"
 #include "blitter/factory.hpp"
-#include "table/isometric_materials.h"
+#include "isometric_material_hd.h"
+#include "debug.h"
+#include <cstdlib>
+#include <cstring>
 #include <windows.h>
 #include <wrl/client.h>
 #include <d3d11.h>
@@ -29,8 +32,9 @@ cbuffer Frame : register(b0) {
 	float4 options; // phase
 };
 Texture2D<float4> palette : register(t0);
-Texture2D<float4> maps : register(t1);
-Texture2D<float2> properties : register(t2);
+Texture2DArray<float4> maps : register(t1);
+Texture2DArray<float2> properties : register(t2);
+SamplerState material_sampler : register(s0);
 struct Input {
 	float2 p : POSITION;
 	float2 uv : TEXCOORD0;
@@ -65,13 +69,11 @@ float3 safe_normal(float3 v,float3 fallback) {
 float4 PS(Vertex i) : SV_TARGET {
 	int base=(int)i.material.x, mat=(int)i.material.y, mode=(int)i.material.z;
 	if (mode==0) return float4(palette.Load(int3(base,0,0)).rgb,1);
-	int2 uv=clamp((int2)i.uv,int2(0,0),int2(7,7));
-	int texel=uv.y*8+uv.x;
-	if (mat==11 && mode==2) texel=(texel+(int)options.x*9)&63;
-	int3 addr=int3(texel&7,mat*8+texel/8,0);
-	float4 m=maps.Load(addr);
-	float2 prop=properties.Load(addr);
-	float3 rgb=palette.Load(int3(clamp(base+(int)m.x,1,215),0,0)).rgb;
+	float2 uv=i.uv;
+	if (mat==11 && mode==2) uv+=float2(options.x/48.0,options.x/24.0);
+	float4 m=maps.Sample(material_sampler,float3(uv,mat));
+	float2 prop=properties.Sample(material_sampler,float3(uv,mat));
+	float3 rgb=saturate(palette.Load(int3(base,0,0)).rgb*m.x);
 	if (mode==1) return float4(rgb,1);
 	float3 N=safe_normal(i.n,float3(0,0,1));
 	if (dot(N,float3(1,1,1))<0) N=-N;
@@ -96,7 +98,7 @@ float4 PS(Vertex i) : SV_TARGET {
 )HLSL";
 
 struct Frame { float region[4], light[4], options[4]; };
-struct MapA { float offset,nx,ny,roughness; };
+struct MapA { float albedo,nx,ny,roughness; };
 struct MapB { float metal,ao; };
 
 class MeshDevice {
@@ -108,6 +110,7 @@ class MeshDevice {
 	ComPtr<ID3D11PixelShader> ps;
 	ComPtr<ID3D11InputLayout> layout;
 	ComPtr<ID3D11RasterizerState> raster;
+	ComPtr<ID3D11SamplerState> sampler;
 	ComPtr<ID3D11Buffer> vb, constants;
 	ComPtr<ID3D11Texture2D> palette_texture, target, staging;
 	ComPtr<ID3D11ShaderResourceView> palette_view, map_view, properties_view;
@@ -126,6 +129,49 @@ class MeshDevice {
 			SUCCEEDED(dev->CreateShaderResourceView(texture.Get(),nullptr,&view));
 	}
 
+	/* Texture-array slices isolate material mip chains, preventing atlas bleed. */
+	bool CreateDetailMaps()
+	{
+		using namespace IsometricMaterials;
+		const UINT size=std::getenv("OPENTTD_TEXTURE_128")!=nullptr?128:64;
+		const UINT levels=size==128?8:7;
+		const UINT count=DetailMaterialCount*levels;
+		std::vector<std::vector<MapA>> a(count);
+		std::vector<std::vector<MapB>> b(count);
+		std::vector<D3D11_SUBRESOURCE_DATA> ad(count),bd(count);
+		for (UINT m=0;m<DetailMaterialCount;++m) {
+			auto texels=BakeDetail(static_cast<Surface>(m),size);
+			UINT side=size;
+			for (UINT mip=0;mip<levels;++mip) {
+				const UINT sub=D3D11CalcSubresource(mip,m,levels);
+				a[sub].reserve(texels.size());b[sub].reserve(texels.size());
+				for (const auto &t:texels) {
+					a[sub].push_back({t.albedo,t.nx,t.ny,t.roughness});
+					b[sub].push_back({t.metallic,t.ao});
+				}
+				ad[sub].pSysMem=a[sub].data();ad[sub].SysMemPitch=side*sizeof(MapA);
+				bd[sub].pSysMem=b[sub].data();bd[sub].SysMemPitch=side*sizeof(MapB);
+				if(side>1)texels=DownsampleDetail(texels,side);
+				side/=2;
+			}
+		}
+		D3D11_TEXTURE2D_DESC d{};
+		d.Width=size;d.Height=size;d.MipLevels=levels;d.ArraySize=DetailMaterialCount;
+		d.Format=DXGI_FORMAT_R32G32B32A32_FLOAT;d.SampleDesc.Count=1;
+		d.Usage=D3D11_USAGE_IMMUTABLE;d.BindFlags=D3D11_BIND_SHADER_RESOURCE;
+		ComPtr<ID3D11Texture2D> atex,btex;
+		if (FAILED(dev->CreateTexture2D(&d,ad.data(),&atex)) || FAILED(dev->CreateShaderResourceView(atex.Get(),nullptr,&map_view)))return false;
+		d.Format=DXGI_FORMAT_R32G32_FLOAT;
+		if (FAILED(dev->CreateTexture2D(&d,bd.data(),&btex)) || FAILED(dev->CreateShaderResourceView(btex.Get(),nullptr,&properties_view)))return false;
+		D3D11_SAMPLER_DESC sd{};
+		sd.Filter=D3D11_FILTER_MIN_MAG_MIP_LINEAR;
+		sd.AddressU=sd.AddressV=sd.AddressW=D3D11_TEXTURE_ADDRESS_WRAP;
+		sd.ComparisonFunc=D3D11_COMPARISON_NEVER;sd.MaxAnisotropy=1;sd.MaxLOD=D3D11_FLOAT32_MAX;
+		if(FAILED(dev->CreateSamplerState(&sd,&sampler)))return false;
+		Debug(Facility::Driver,Severity::Error,"Isometric GPU: {}x{} PBR materials, {} mip levels",size,size,levels);
+		return true;
+	}
+
 	bool Init()
 	{
 		if (tried) return ready;
@@ -138,9 +184,15 @@ class MeshDevice {
 		if (FAILED(create(nullptr,D3D_DRIVER_TYPE_HARDWARE,nullptr,D3D11_CREATE_DEVICE_BGRA_SUPPORT,&level,1,
 				D3D11_SDK_VERSION,&dev,nullptr,&ctx))) return false;
 		ComPtr<ID3DBlob> vcode,pcode,errors;
-		if (FAILED(compile(Shader,sizeof(Shader)-1,nullptr,nullptr,nullptr,"VS","vs_5_0",D3DCOMPILE_ENABLE_STRICTNESS,0,&vcode,&errors))) return false;
+		if (FAILED(compile(Shader,sizeof(Shader)-1,nullptr,nullptr,nullptr,"VS","vs_5_0",D3DCOMPILE_ENABLE_STRICTNESS,0,&vcode,&errors))) {
+			if(errors) Debug(Facility::Driver,Severity::Error,"Isometric GPU VS: {}",static_cast<const char *>(errors->GetBufferPointer()));
+			return false;
+		}
 		errors.Reset();
-		if (FAILED(compile(Shader,sizeof(Shader)-1,nullptr,nullptr,nullptr,"PS","ps_5_0",D3DCOMPILE_ENABLE_STRICTNESS,0,&pcode,&errors))) return false;
+		if (FAILED(compile(Shader,sizeof(Shader)-1,nullptr,nullptr,nullptr,"PS","ps_5_0",D3DCOMPILE_ENABLE_STRICTNESS,0,&pcode,&errors))) {
+			if(errors) Debug(Facility::Driver,Severity::Error,"Isometric GPU PS: {}",static_cast<const char *>(errors->GetBufferPointer()));
+			return false;
+		}
 		if (FAILED(dev->CreateVertexShader(vcode->GetBufferPointer(),vcode->GetBufferSize(),nullptr,&vs)) ||
 				FAILED(dev->CreatePixelShader(pcode->GetBufferPointer(),pcode->GetBufferSize(),nullptr,&ps))) return false;
 		const D3D11_INPUT_ELEMENT_DESC elements[]{
@@ -156,18 +208,7 @@ class MeshDevice {
 		if (FAILED(dev->CreateRasterizerState(&rd,&raster))) return false;
 		D3D11_BUFFER_DESC cb{};cb.ByteWidth=sizeof(Frame);cb.Usage=D3D11_USAGE_DEFAULT;cb.BindFlags=D3D11_BIND_CONSTANT_BUFFER;
 		if (FAILED(dev->CreateBuffer(&cb,nullptr,&constants))) return false;
-		using namespace IsometricMaterials;
-		std::array<MapA,PbrAtlas.size()*64> a{};
-		std::array<MapB,PbrAtlas.size()*64> b{};
-		for (size_t m=0;m<PbrAtlas.size();++m) for (size_t t=0;t<64;++t) {
-			const auto &p=PbrAtlas[m][t];
-			a[m*64+t]={float(p.albedo),p.normal_x/127.f,p.normal_y/127.f,p.roughness/255.f};
-			b[m*64+t]={p.metallic/255.f,p.occlusion/255.f};
-		}
-		ComPtr<ID3D11Texture2D> mtex,btex;
-		if (!Texture(256,1,DXGI_FORMAT_R32G32B32A32_FLOAT,nullptr,0,palette_texture,palette_view) ||
-				!Texture(8,static_cast<UINT>(PbrAtlas.size()*8),DXGI_FORMAT_R32G32B32A32_FLOAT,a.data(),8*sizeof(MapA),mtex,map_view) ||
-				!Texture(8,static_cast<UINT>(PbrAtlas.size()*8),DXGI_FORMAT_R32G32_FLOAT,b.data(),8*sizeof(MapB),btex,properties_view)) return false;
+		if (!Texture(256,1,DXGI_FORMAT_R32G32B32A32_FLOAT,nullptr,0,palette_texture,palette_view) || !CreateDetailMaps()) return false;
 		ready=true;
 		Debug(Facility::Driver,Severity::Error,"Isometric GPU: D3D11 hardware mesh/PBR backend initialized");
 		return true;
@@ -229,7 +270,9 @@ public:
 		ctx->VSSetShader(vs.Get(),nullptr,0);ctx->PSSetShader(ps.Get(),nullptr,0);
 		ctx->VSSetConstantBuffers(0,1,&cb);ctx->PSSetConstantBuffers(0,1,&cb);
 		ID3D11ShaderResourceView *srvs[]{palette_view.Get(),map_view.Get(),properties_view.Get()};
-		ctx->PSSetShaderResources(0,3,srvs);ctx->Draw(static_cast<UINT>(verts.size()),0);
+		ctx->PSSetShaderResources(0,3,srvs);
+		ID3D11SamplerState *ss=sampler.Get();ctx->PSSetSamplers(0,1,&ss);
+		ctx->Draw(static_cast<UINT>(verts.size()),0);
 		ctx->OMSetRenderTargets(0,nullptr,nullptr);
 		const D3D11_BOX box{0,0,0,w,h,1};
 		ctx->CopySubresourceRegion(staging.Get(),0,0,0,0,target.Get(),0,&box);
