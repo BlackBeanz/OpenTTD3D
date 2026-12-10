@@ -1824,6 +1824,45 @@ using MeshVertex = Coord3D<int>;
 
 using MaterialSurface = IsometricMaterials::Surface;
 static constexpr int CPU_MATERIAL_SIDE=16;
+
+/* Recover the surface tangent from UV gradients, rather than assuming the
+ * first polygon edge follows U. This matters on vertical walls and slopes. */
+template<size_t N>
+static IsometricPbr::Vec MeshTangent(const std::array<MeshVertex,N> &p,const std::array<Point,N> &uv,size_t count=N)
+{
+	using namespace IsometricPbr;
+	const Vec a{double(p[1].x-p[0].x),double(p[1].y-p[0].y),double(p[1].z-p[0].z)};
+	const Vec b{double(p[count-1].x-p[0].x),double(p[count-1].y-p[0].y),double(p[count-1].z-p[0].z)};
+	const double au=uv[1].x-uv[0].x,av=uv[1].y-uv[0].y;
+	const double bu=uv[count-1].x-uv[0].x,bv=uv[count-1].y-uv[0].y;
+	const double det=au*bv-av*bu;
+	return std::abs(det)>1e-9?Normalize((a*bv+b*(-av))*(1.0/det)):Normalize(a);
+}
+
+/* Project wall materials along horizontal world axes and height; roofs and
+ * horizontal surfaces use XY. Tile-scale repetition avoids stretching a
+ * brick pattern over an entire tower or turning its mortar sideways. */
+template<size_t N>
+static std::array<Point,N> ModelMaterialUV(const std::array<MeshVertex,N> &p)
+{
+	using namespace IsometricPbr;
+	auto edge=[&](size_t i)->Vec{return {double(p[i].x-p[0].x),double(p[i].y-p[0].y),double(p[i].z-p[0].z)};};
+	const Vec n=Cross(edge(1),edge(N-1));
+	const bool wall=std::abs(n.z)<std::max(std::abs(n.x),std::abs(n.y))*.65;
+	const bool xwall=std::abs(n.x)>=std::abs(n.y);
+	auto raw=[&](MeshVertex v)->Point {
+		if(wall)return xwall?Point{v.y,v.z}:Point{v.x,-v.z};
+		return {v.x,v.y};
+	};
+	Point lo=raw(p[0]);
+	for(const auto &v:p) {const auto q=raw(v);lo.x=std::min(lo.x,q.x);lo.y=std::min(lo.y,q.y);}
+	std::array<Point,N> uv{};
+	for(size_t i=0;i<N;++i) {
+		const auto q=raw(p[i]);
+		uv[i]={(q.x-lo.x)*CPU_MATERIAL_SIDE/TILE_SIZE,(q.y-lo.y)*CPU_MATERIAL_SIDE/TILE_SIZE};
+	}
+	return uv;
+}
 using ShadedMaterial = std::array<Colour,CPU_MATERIAL_SIDE*CPU_MATERIAL_SIDE>;
 
 static const auto &GetCpuDetailMaps()
@@ -1928,8 +1967,8 @@ static void DrawTexturedTriangle(std::array<Point, 3> p, std::array<Point, 3> uv
 			const int64_t w2 = edge(p[0], p[1], px, py);
 			int colour = -1;
 			if (w0 >= 0 && w1 >= 0 && w2 >= 0) {
-				const auto u = static_cast<size_t>(std::clamp<int64_t>((w0 * uv[0].x + w1 * uv[1].x + w2 * uv[2].x) / area, 0, CPU_MATERIAL_SIDE-1));
-				const auto v = static_cast<size_t>(std::clamp<int64_t>((w0 * uv[0].y + w1 * uv[1].y + w2 * uv[2].y) / area, 0, CPU_MATERIAL_SIDE-1));
+				const auto u = static_cast<size_t>(((w0 * uv[0].x + w1 * uv[1].x + w2 * uv[2].x) / area)%CPU_MATERIAL_SIDE);
+				const auto v = static_cast<size_t>(((w0 * uv[0].y + w1 * uv[1].y + w2 * uv[2].y) / area)%CPU_MATERIAL_SIDE);
 				colour = pbr != nullptr ? static_cast<int>(v*CPU_MATERIAL_SIDE+u) : std::clamp<int>(base + texture[(v/2)*8+u/2], 1, 215);
 			}
 			if (colour != run_colour) {
@@ -1943,7 +1982,7 @@ static void DrawTexturedTriangle(std::array<Point, 3> p, std::array<Point, 3> uv
 }
 
 template <size_t N>
-static void DrawMeshFaceCPU(const std::array<MeshVertex, N> &vertices, uint8_t colour, MaterialSurface surface, const std::array<Point,N> &uv, bool ground_uv)
+static void DrawMeshFaceCPU(const std::array<MeshVertex, N> &vertices, uint8_t colour, MaterialSurface surface, const std::array<Point,N> &uv)
 {
 	const ZoomLevel zoom = _cur_dpi->zoom;
 	DrawPixelInfo dp = *_cur_dpi;
@@ -1970,7 +2009,7 @@ static void DrawMeshFaceCPU(const std::array<MeshVertex, N> &vertices, uint8_t c
 		using namespace IsometricPbr;
 		auto edge = [&](size_t i) -> Vec { return {double(vertices[i].x-vertices[0].x),double(vertices[i].y-vertices[0].y),double(vertices[i].z-vertices[0].z)}; };
 		const Vec normal=Cross(edge(1),edge(N-1));
-		const Vec tangent=ground_uv && std::abs(normal.z)>0.001?Vec{1,0,-normal.x/normal.z}:edge(1);
+		const Vec tangent=MeshTangent(vertices,uv);
 		pbr = &GetShadedMaterial(surface,colour,normal,tangent,!pbr_disabled);
 	}
 	if constexpr (N == 4) {
@@ -1989,7 +2028,7 @@ struct PendingMeshFace {
 	uint8_t count,colour;
 	MaterialSurface surface;
 	uint32_t group;
-	bool model,ground_uv;
+	bool model;
 };
 static bool _mesh_ground_uv=false;
 static Point _mesh_uv_origin{};
@@ -2062,7 +2101,7 @@ static void FlushIsometricGpu()
 				return {double(face.points[i].x-face.points[0].x),double(face.points[i].y-face.points[0].y),double(face.points[i].z-face.points[0].z)};
 			};
 			const Vec n=Normalize(Cross(edge(1),edge(face.count-1)));
-			const Vec t=Normalize(face.ground_uv && std::abs(n.z)>0.001?Vec{1,0,-n.x/n.z}:edge(1));
+			const Vec t=MeshTangent(face.points,face.uv,face.count);
 			const float mode=textures_disabled || face.surface==MaterialSurface::Solid ? 0.f : pbr_disabled ? 1.f : 2.f;
 			auto push=[&](int i) {
 				const float u=face.uv[i].x/float(CPU_MATERIAL_SIDE),v=face.uv[i].y/float(CPU_MATERIAL_SIDE);
@@ -2089,8 +2128,8 @@ static void FlushIsometricGpu()
 	}
 	if (!rendered) {
 		for (const auto &f:_pending_mesh_faces) {
-			if (f.count==3) DrawMeshFaceCPU(std::array{f.points[0],f.points[1],f.points[2]},f.colour,f.surface,std::array{f.uv[0],f.uv[1],f.uv[2]},f.ground_uv);
-			else DrawMeshFaceCPU(f.points,f.colour,f.surface,f.uv,f.ground_uv);
+			if (f.count==3) DrawMeshFaceCPU(std::array{f.points[0],f.points[1],f.points[2]},f.colour,f.surface,std::array{f.uv[0],f.uv[1],f.uv[2]});
+			else DrawMeshFaceCPU(f.points,f.colour,f.surface,f.uv);
 		}
 	}
 	const double elapsed=std::chrono::duration<double,std::milli>(Clock::now()-start).count();
@@ -2121,19 +2160,18 @@ static void DrawMeshFace(const std::array<MeshVertex,N> &original,uint8_t colour
 		for(size_t i=0;i<N;++i) uv[i]={(original[i].x-_mesh_uv_origin.x+off_x)*CPU_MATERIAL_SIDE/span,
 			(original[i].y-_mesh_uv_origin.y+off_y)*CPU_MATERIAL_SIDE/span};
 	} else {
-		uv[0]={0,0};uv[1]={CPU_MATERIAL_SIDE,0};uv[2]={N==4?CPU_MATERIAL_SIDE:CPU_MATERIAL_SIDE/2,CPU_MATERIAL_SIDE};
-		if constexpr(N==4) uv[3]={0,CPU_MATERIAL_SIDE};
+		uv=ModelMaterialUV(original);
 	}
 	if (!IsometricGpuEnabled()) {
 		FlushIsometricGpu();
-		DrawMeshFaceCPU(vertices,colour,surface,uv,_mesh_ground_uv);
+		DrawMeshFaceCPU(vertices,colour,surface,uv);
 		return;
 	}
 	if (_pending_mesh_faces.size()>=32768) FlushIsometricGpu();
-	if (!IsometricGpuEnabled()) { DrawMeshFaceCPU(vertices,colour,surface,uv,_mesh_ground_uv);return; }
+	if (!IsometricGpuEnabled()) { DrawMeshFaceCPU(vertices,colour,surface,uv);return; }
 	PendingMeshFace face{};
 	std::copy(vertices.begin(),vertices.end(),face.points.begin());
-	std::copy(uv.begin(),uv.end(),face.uv.begin());face.ground_uv=_mesh_ground_uv;
+	std::copy(uv.begin(),uv.end(),face.uv.begin());
 	face.count=N;face.colour=colour;face.surface=surface;
 	face.group=_mesh_in_model?_mesh_group:++_mesh_group;
 	face.model=_mesh_in_model;
