@@ -241,7 +241,8 @@ static bool IsometricDepthEnabled()
 static int IsometricExtraHeight(int z, int anchor)
 {
 	if (anchor == ISOMETRIC_NO_DEPTH_ANCHOR || !IsometricDepthEnabled()) return 0;
-	return std::clamp((z - anchor + 1) / 2, 0, ISOMETRIC_MAX_EXTRA_HEIGHT);
+	static const bool deeper = std::getenv("OPENTTD_DEEP_CAMERA") != nullptr;
+	return std::clamp(((z - anchor) * (deeper ? 3 : 2) + 2) / 4, 0, ISOMETRIC_MAX_EXTRA_HEIGHT);
 }
 
 static int IsometricDepthPadding()
@@ -274,6 +275,9 @@ static int IsometricLightPhase()
 	return static_cast<int>((TimerGameTick::counter % VISUAL_DAY_TICKS) * VISUAL_PHASES / VISUAL_DAY_TICKS + 16) % VISUAL_PHASES;
 }
 
+static double IsometricSunX(double angle) { return 0.55 + 0.70 * std::cos(angle); }
+static constexpr double ISOMETRIC_SUN_Y = -0.45;
+
 struct IsometricLighting {
 	uint8_t red, green, blue;
 	double shadow_x, shadow_y, sunlight;
@@ -291,7 +295,7 @@ static IsometricLighting GetIsometricLighting()
 		static_cast<uint8_t>(82 + 173 * smooth),
 		static_cast<uint8_t>(100 + 155 * smooth - 20 * warm),
 		static_cast<uint8_t>(145 + 110 * smooth - 45 * warm),
-		-std::cos(angle) * length, 0.6 * length, sun
+		-IsometricSunX(angle) * length, -ISOMETRIC_SUN_Y * length, sun
 	};
 }
 
@@ -1839,7 +1843,7 @@ static const ShadedMaterial &GetShadedMaterial(MaterialSurface surface, uint8_t 
 	normal = canonical(normal);
 	tangent = canonical(tangent);
 	const double angle = (phase-12)*6.283185307179586/VISUAL_PHASES;
-	const Vec light{std::cos(angle),-0.45,std::max(0.12,std::sin(angle))};
+	const Vec light{IsometricSunX(angle),ISOMETRIC_SUN_Y,std::max(0.12,std::sin(angle))};
 	const auto &maps = IsometricMaterials::PbrAtlas[static_cast<size_t>(surface)];
 	for (size_t i=0;i<maps.size();++i) {
 		const size_t index = surface == MaterialSurface::Water ? ((i + static_cast<size_t>(phase)*9) & 63) : i;
@@ -2043,7 +2047,7 @@ static void FlushIsometricGpu()
 		}
 		const int phase=IsometricLightPhase();
 		const double angle=(phase-12)*6.283185307179586/VISUAL_PHASES;
-		const IsometricGpuLight light{float(std::cos(angle)),-0.45f,float(std::max(0.12,std::sin(angle))),float(std::sin(angle))};
+		const IsometricGpuLight light{float(IsometricSunX(angle)),float(ISOMETRIC_SUN_Y),float(std::max(0.12,std::sin(angle))),float(std::sin(angle))};
 		rendered=DrawIsometricGpuBatch(vertices,dp,light,phase);
 		if (!rendered) {
 			_isometric_gpu_failed=true;
@@ -2367,7 +2371,6 @@ static void DrawIsometricShadows()
 {
 	if (_vd.isometric_casters.empty()) return;
 	const auto light = GetIsometricLighting();
-	if (light.sunlight <= 0.12) return;
 	const ZoomLevel zoom = _cur_dpi->zoom;
 	DrawPixelInfo dp = *_cur_dpi;
 	dp.left = UnScaleByZoom(dp.left, zoom);
@@ -2391,7 +2394,16 @@ static void DrawIsometricShadows()
 	};
 
 	for (const auto &caster : _vd.isometric_casters) {
-		const int height = std::min(caster.z1 - caster.z0, static_cast<int>(TILE_SIZE));
+		/* A tight ambient contact shadow gives grounded objects depth even at noon.
+		 * Sample the ground at each corner, retaining native terrain alignment. */
+		if (IsometricDepthEnabled()) {
+			const std::array<Point,4> contact{
+				project_ground(caster.x0-1,caster.y0-1),project_ground(caster.x1+1,caster.y0-1),
+				project_ground(caster.x1+1,caster.y1+1),project_ground(caster.x0-1,caster.y1+1)};
+			GfxFillPolygon(contact,PALETTE_TO_TRANSPARENT,FillRectMode::Recolour);
+		}
+		if (light.sunlight <= 0.12) continue;
+		const int height = std::min(caster.z1 - caster.z0 + IsometricExtraHeight(caster.z1,caster.z0), 2*static_cast<int>(TILE_SIZE));
 		const int dx = static_cast<int>(std::lround(height * light.shadow_x));
 		const int dy = static_cast<int>(std::lround(height * light.shadow_y));
 		if (dx == 0 && dy == 0) continue;
