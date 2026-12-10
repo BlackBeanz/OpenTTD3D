@@ -1825,8 +1825,10 @@ static const auto &GetCpuDetailMaps()
 	static const auto maps=[] {
 		std::array<std::vector<IsometricMaterials::DetailTexel>,IsometricMaterials::DetailMaterialCount> out;
 		for(size_t i=0;i<out.size();++i) {
-			auto tex=IsometricMaterials::BakeDetail(static_cast<MaterialSurface>(i),64);
-			out[i]=IsometricMaterials::DownsampleDetail(IsometricMaterials::DownsampleDetail(tex,64),32);
+			int side=std::getenv("OPENTTD_TEXTURE_128")!=nullptr?128:64;
+			auto tex=IsometricMaterials::BakeDetail(static_cast<MaterialSurface>(i),side);
+			for(;side>CPU_MATERIAL_SIDE;side/=2)tex=IsometricMaterials::DownsampleDetail(tex,side);
+			out[i]=std::move(tex);
 		}
 		return out;
 	}();
@@ -2103,7 +2105,15 @@ static void DrawMeshFace(const std::array<MeshVertex,N> &original,uint8_t colour
 	for (auto &v:vertices) v.z+=IsometricExtraHeight(v.z,_mesh_depth_anchor);
 	std::array<Point,N> uv{};
 	if (_mesh_ground_uv) {
-		for(size_t i=0;i<N;++i) uv[i]={(original[i].x-_mesh_uv_origin.x)*CPU_MATERIAL_SIDE/TILE_SIZE,(original[i].y-_mesh_uv_origin.y)*CPU_MATERIAL_SIDE/TILE_SIZE};
+		/* Natural terrain repeats over two tiles, reducing the obvious diamond
+		 * pattern without introducing tile-edge UV discontinuities. */
+		const bool natural=surface==MaterialSurface::Grass || surface==MaterialSurface::Earth ||
+			surface==MaterialSurface::Snow || surface==MaterialSurface::Water;
+		const int span=natural?2*TILE_SIZE:TILE_SIZE;
+		const int off_x=natural?(_mesh_uv_origin.x%span+span)%span:0;
+		const int off_y=natural?(_mesh_uv_origin.y%span+span)%span:0;
+		for(size_t i=0;i<N;++i) uv[i]={(original[i].x-_mesh_uv_origin.x+off_x)*CPU_MATERIAL_SIDE/span,
+			(original[i].y-_mesh_uv_origin.y+off_y)*CPU_MATERIAL_SIDE/span};
 	} else {
 		uv[0]={0,0};uv[1]={CPU_MATERIAL_SIDE,0};uv[2]={N==4?CPU_MATERIAL_SIDE:CPU_MATERIAL_SIDE/2,CPU_MATERIAL_SIDE};
 		if constexpr(N==4) uv[3]={0,CPU_MATERIAL_SIDE};
@@ -2311,7 +2321,9 @@ static void DrawIsometricGround(const TileSpriteToDraw &ground)
 	auto face = [base, surface](MeshVertex p, MeshVertex q, MeshVertex r) {
 		const int nx = (q.y - p.y) * (r.z - p.z) - (q.z - p.z) * (r.y - p.y);
 		const int ny = (q.z - p.z) * (r.x - p.x) - (q.x - p.x) * (r.z - p.z);
-		const int shade = nx + ny > 0 ? 1 : nx + ny < 0 ? -1 : 0;
+		static const bool no_pbr=std::getenv("OPENTTD_NO_PBR")!=nullptr;
+		const bool flat_shading=no_pbr || _cur_dpi->zoom>ZoomLevel::Normal || BlitterFactory::GetCurrentBlitter()->GetScreenDepth()!=32;
+		const int shade = flat_shading ? (nx + ny > 0 ? 1 : nx + ny < 0 ? -1 : 0) : 0;
 		DrawMeshFace(std::array{p, q, r}, static_cast<uint8_t>(base + shade), surface);
 	};
 	/* Where neither diagonal reproduces native centre height, use a centre
@@ -2460,8 +2472,23 @@ static void DrawIsometricModel(const ParentSpriteToDraw &ps, const IsometricMode
 				prism(-length*0.1,length*0.15,width*0.66,std::max(hull_top,z1-1),z1,19,MaterialSurface::Glass);
 			} else {
 				prism(-length,length,width,z0,deck,4,MaterialSurface::Metal);
-				prism(-length*0.92,length*0.92,width*0.88,deck,z1,model.material,MaterialSurface::PaintedMetal);
-				prism(length*0.35,length*0.9,width*0.86,std::max(deck,z1-1),z1,19,MaterialSurface::Glass);
+				if(detail && z1-deck>=2 && length>=2) {
+					const int belt=std::min(deck+1,z1);
+					const bool road=model.kind==IsometricAssetKind::RoadVehicle;
+					prism(-length*.93,length*.93,width*.90,deck,belt,model.material,MaterialSurface::PaintedMetal);
+					prism(-length*.90,length*(road?.20:.90),width*.83,belt,z1,model.material,MaterialSurface::PaintedMetal);
+					if(road) {
+						prism(length*.22,length*.93,width*.82,belt,z1,model.material,MaterialSurface::PaintedMetal);
+						prism(length*.63,length*.91,width*.84,z1-1,z1,19,MaterialSurface::Glass);
+					} else {
+						prism(length*.54,length*.92,width*.86,z1-1,z1,19,MaterialSurface::Glass);
+						/* Side glazing and roof ventilation detail for the train body. */
+						prism(-length*.45,length*.35,width*.86,z1-1,z1,18,MaterialSurface::Glass);
+					}
+				} else {
+					prism(-length*0.92,length*0.92,width*0.88,deck,z1,model.material,MaterialSurface::PaintedMetal);
+					prism(length*0.35,length*0.9,width*0.86,std::max(deck,z1-1),z1,19,MaterialSurface::Glass);
+				}
 			}
 			return;
 		}
@@ -2498,6 +2525,7 @@ static void DrawIsometricModel(const ParentSpriteToDraw &ps, const IsometricMode
 						const int end=std::min(x1,u+4);
 						const MeshVertex a{u,y0,roof},b{end,y0,z1},c{end,y1,z1},d{u,y1,roof};
 						DrawMeshFace(std::array{a,b,c,d},8,MaterialSurface::Metal);
+						DrawMeshFace(std::array{d,c,MeshVertex{end,y1,roof}},wall,MaterialSurface::Brick);
 						DrawMeshFace(std::array{MeshVertex{end,y0,roof},MeshVertex{end,y1,roof},c,b},19,MaterialSurface::Glass);
 					}
 				} else {
