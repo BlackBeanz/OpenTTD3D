@@ -36,7 +36,7 @@ struct Rgb { uint8_t r,g,b; };
 /** Cook-Torrance GGX direct light with Schlick Fresnel and Smith masking.
  * A constant sky term approximates indirect illumination; no environment map.
  * The existing world colour grade supplies the day/night exposure afterwards. */
-inline Rgb Shade(Rgb albedo, const IsometricMaterials::PbrTexel &texel, Vec normal, Vec tangent, Vec light, double sun)
+inline Rgb Shade(Rgb albedo, const IsometricMaterials::PbrTexel &texel, Vec normal, Vec tangent, Vec light, double sun, bool water=false)
 {
 	const Vec v = Normalize({1,1,2});
 	normal = Normalize(normal);
@@ -55,16 +55,26 @@ inline Rgb Shade(Rgb albedo, const IsometricMaterials::PbrTexel &texel, Vec norm
 	const double g = (nv/(nv*(1-k)+k))*(nl/(nl*(1-k)+k));
 	const double fresnel = std::pow(1-vh,5);
 	const double direct = 0.95*Saturate(sun*2);
-	auto channel = [&](uint8_t c) {
+	const Vec reflected=n*(2*Dot(n,v))+v*(-1);
+	const double elevation=Saturate(reflected.z),daylight=Saturate(sun*2);
+	const double water_fresnel=(0.045+0.955*std::pow(1-Saturate(Dot(n,v)),5))*0.8;
+	const double glint=std::pow(Saturate(Dot(reflected,l)),64)*daylight*0.45;
+	auto channel = [&](uint8_t c,double horizon_night,double horizon_day,double zenith_night,double zenith_day,double sun_colour) {
 		const double base = Linear(c);
 		const double f0 = 0.04*(1-metal)+base*metal;
 		const double f = f0+(1-f0)*fresnel;
 		const double diffuse = (1-f)*(1-metal)*base/3.141592653589793;
 		const double spec = d*g*f/std::max(0.004,4*nv*nl);
 		const double sky = base*(0.58+0.14*metal)*ao;
-		return Srgb(sky + (diffuse+spec)*nl*direct*3.141592653589793);
+		double result=sky+(diffuse+spec)*nl*direct*3.141592653589793;
+		if(water) {
+			const double horizon=horizon_night+(horizon_day-horizon_night)*daylight;
+			const double zenith=zenith_night+(zenith_day-zenith_night)*daylight;
+			result=result*(1-water_fresnel)+(horizon+(zenith-horizon)*elevation)*water_fresnel+sun_colour*glint;
+		}
+		return Srgb(result);
 	};
-	return {channel(albedo.r),channel(albedo.g),channel(albedo.b)};
+	return {channel(albedo.r,.025,.43,.008,.10,1),channel(albedo.g,.045,.60,.018,.31,.78),channel(albedo.b,.09,.74,.05,.66,.42)};
 }
 } // namespace IsometricPbr
 #endif
