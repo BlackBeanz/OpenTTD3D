@@ -892,7 +892,7 @@ bool AddIsometricAsset(int x, int y, int z, const SpriteBounds &bounds, Isometri
 {
 	if (!IsometricMeshEnabled() || _vd.combine_sprites != SpriteCombineMode::None || bounds.extent.x == 0 || bounds.extent.y == 0 || bounds.extent.z == 0) return false;
 	/* Moving casters need a separate expanded vehicle dirty-region path. */
-	if (kind <= IsometricAssetKind::Industry && IsometricShadowsEnabled(_vd.dpi.zoom)) {
+	if ((kind <= IsometricAssetKind::Industry || kind == IsometricAssetKind::DepotWall) && IsometricShadowsEnabled(_vd.dpi.zoom)) {
 		const int sx = x + bounds.origin.x, sy = y + bounds.origin.y, sz = z + bounds.origin.z;
 		_vd.isometric_casters.push_back({sx, sy, sz, sx + bounds.extent.x, sy + bounds.extent.y, sz + bounds.extent.z});
 	}
@@ -1788,7 +1788,9 @@ static const ShadedMaterial &GetShadedMaterial(MaterialSurface surface, uint8_t 
 	if (Dot(normal,{1,1,1}) < 0) normal = normal*(-1);
 	tangent = Normalize(tangent);
 	auto q = [](double v) { return static_cast<uint64_t>(std::clamp<int>(static_cast<int>(std::lround(v*7))+7,0,14)); };
+	const Colour base_colour = _cur_palette.palette[base];
 	uint64_t key = (static_cast<uint64_t>(surface)<<8) | base;
+	key = (key<<24) | (static_cast<uint64_t>(base_colour.r)<<16) | (static_cast<uint64_t>(base_colour.g)<<8) | base_colour.b;
 	for (double component : {normal.x,normal.y,normal.z,tangent.x,tangent.y,tangent.z}) key = (key<<4)|q(component);
 	auto [it, inserted] = cache.try_emplace(key);
 	if (!inserted) return it->second;
@@ -2122,6 +2124,11 @@ static void DrawIsometricModel(const ParentSpriteToDraw &ps, const IsometricMode
 				prism(-length*0.25,length*0.25,length*0.75,z0,deck,12,MaterialSurface::PaintedMetal);
 				prism(-length,length,width*0.45,z0,z1,model.material,MaterialSurface::PaintedMetal);
 				prism(length*0.5,length,width*0.4,std::max(z0,z1-1),z1,19,MaterialSurface::Glass);
+			} else if (model.kind == IsometricAssetKind::Ship) {
+				const int hull_top = std::min(z0+2,z1);
+				prism(-length,length,width,z0,hull_top,model.material,MaterialSurface::PaintedMetal);
+				prism(-length*0.65,length*0.1,width*0.7,hull_top,z1,12,MaterialSurface::PaintedMetal);
+				prism(-length*0.1,length*0.15,width*0.66,std::max(hull_top,z1-1),z1,19,MaterialSurface::Glass);
 			} else {
 				prism(-length,length,width,z0,deck,4,MaterialSurface::Metal);
 				prism(-length*0.92,length*0.92,width*0.88,deck,z1,model.material,MaterialSurface::PaintedMetal);
