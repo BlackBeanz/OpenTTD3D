@@ -2593,7 +2593,9 @@ static void DrawIsometricModel(const ParentSpriteToDraw &ps, const IsometricMode
 		return;
 	}
 	if (model.kind == IsometricAssetKind::Train || model.kind == IsometricAssetKind::RoadVehicle ||
-			model.kind == IsometricAssetKind::Ship || model.kind == IsometricAssetKind::Aircraft) {
+			model.kind == IsometricAssetKind::Ship || model.kind == IsometricAssetKind::Aircraft ||
+			model.kind == IsometricAssetKind::SteamLocomotive || model.kind == IsometricAssetKind::PassengerCoach ||
+			model.kind == IsometricAssetKind::FreightWagon || model.kind == IsometricAssetKind::Bus) {
 		if (model.direction < 8) {
 			/* Direction is native screen compass; fit the oriented volume within
 			 * the native world-space sorting box, including diagonal turns. */
@@ -2621,25 +2623,68 @@ static void DrawIsometricModel(const ParentSpriteToDraw &ps, const IsometricMode
 				DrawMeshFace(roof,col,mat);
 			};
 			const int deck=std::min(z0+1,z1);
+			auto end_panel=[&](double u,double half,int bottom,int top,uint8_t col) {
+				if(top<=bottom || u*(fx+fy)<0)return;
+				DrawMeshFace(std::array{vertex(u,-half,bottom),vertex(u,half,bottom),vertex(u,half,top),vertex(u,-half,top)},col,MaterialSurface::Solid);
+			};
+			auto side_windows=[&](double lo,double hi,double half,int bottom,int top,int count) {
+				if(top<=bottom || count<=0)return;
+				for(double sign:{-1.,1.}) {
+					if(sign*(fx-fy)<0)continue;
+					for(int i=0;i<count;++i) {
+						const double a=lo+(hi-lo)*i/count,b=lo+(hi-lo)*(i+.68)/count;
+						DrawMeshFace(std::array{vertex(a,sign*half,bottom),vertex(b,sign*half,bottom),vertex(b,sign*half,top),vertex(a,sign*half,top)},
+							IsometricNightLightsEnabled()?47:19,IsometricNightLightsEnabled()?MaterialSurface::Solid:MaterialSurface::Glass);
+					}
+				}
+			};
+			const bool coach=model.kind==IsometricAssetKind::PassengerCoach || model.kind==IsometricAssetKind::Bus;
+			if(detail && z1-deck>=2 && length>=2 && (coach || model.kind==IsometricAssetKind::SteamLocomotive || model.kind==IsometricAssetKind::FreightWagon)) {
+				prism(-length,length,width,z0,deck,4,MaterialSurface::Metal);
+				if(coach) {
+					prism(-length*.96,length*.96,width*.85,deck,z1-1,model.material,MaterialSurface::PaintedMetal);
+					prism(-length*.94,length*.94,width*.8,z1-1,z1,9,MaterialSurface::PaintedMetal);
+					side_windows(-length*.82,length*.82,width*.85,deck,z1-1,model.kind==IsometricAssetKind::Bus?3:4);
+					end_panel(length*.96,width*.65,deck,z1-1,19);
+				}else if(model.kind==IsometricAssetKind::SteamLocomotive){
+					const int boiler=std::max(deck+1,z1-1);
+					prism(-length*.92,length*.85,width*.62,deck,boiler,5,MaterialSurface::PaintedMetal);
+					prism(-length*.92,-length*.36,width*.85,deck,z1,model.material,MaterialSurface::PaintedMetal);
+					prism(length*.48,length*.72,width*.24,boiler,z1,3,MaterialSurface::Metal);
+					prism(-length*.08,length*.12,width*.3,boiler,z1,7,MaterialSurface::Metal);
+				}else{
+					const int rim=std::max(deck+1,z1-1);
+					prism(-length*.95,length*.95,width*.88,deck,rim,model.material,MaterialSurface::PaintedMetal);
+					prism(-length*.88,length*.88,width*.76,rim,z1,8,MaterialSurface::Stone);
+					prism(-length*.98,-length*.76,width*.9,rim,z1,model.material,MaterialSurface::Metal);
+					prism(length*.76,length*.98,width*.9,rim,z1,model.material,MaterialSurface::Metal);
+				}
+				if(model.kind==IsometricAssetKind::Bus || model.kind==IsometricAssetKind::SteamLocomotive)
+					end_panel(length*.96,width*.45,z0,deck,IsometricNightLightsEnabled()?47:12);
+				return;
+			}
 			if (model.kind == IsometricAssetKind::Aircraft) {
-				prism(-length*0.25,length*0.25,length*0.75,z0,deck,12,MaterialSurface::PaintedMetal);
+				prism(-length*0.25,length*0.25,length*0.90,z0,deck,12,MaterialSurface::PaintedMetal);
+				if(detail)prism(-length*.95,-length*.62,length*.48,z0,deck,11,MaterialSurface::PaintedMetal);
 				prism(-length,length,width*0.45,z0,z1,model.material,MaterialSurface::PaintedMetal);
 				prism(length*0.5,length,width*0.4,std::max(z0,z1-1),z1,19,MaterialSurface::Glass);
 			} else if (model.kind == IsometricAssetKind::Ship) {
 				const int hull_top = std::min(z0+2,z1);
 				prism(-length,length,width,z0,hull_top,model.material,MaterialSurface::PaintedMetal);
 				prism(-length*0.65,length*0.1,width*0.7,hull_top,z1,12,MaterialSurface::PaintedMetal);
+				if(detail && z1>hull_top)prism(length*.12,length*.63,width*.68,hull_top,std::min(z1,hull_top+1),34,MaterialSurface::Wood);
 				prism(-length*0.1,length*0.15,width*0.66,std::max(hull_top,z1-1),z1,19,MaterialSurface::Glass);
 			} else {
 				prism(-length,length,width,z0,deck,4,MaterialSurface::Metal);
 				if(detail && z1-deck>=2 && length>=2) {
 					const int belt=std::min(deck+1,z1);
-					const bool road=model.kind==IsometricAssetKind::RoadVehicle;
+					const bool road=model.kind==IsometricAssetKind::RoadVehicle || model.kind==IsometricAssetKind::Bus;
 					prism(-length*.93,length*.93,width*.90,deck,belt,model.material,MaterialSurface::PaintedMetal);
 					prism(-length*.90,length*(road?.20:.90),width*.83,belt,z1,model.material,MaterialSurface::PaintedMetal);
 					if(road) {
 						prism(length*.22,length*.93,width*.82,belt,z1,model.material,MaterialSurface::PaintedMetal);
 						prism(length*.63,length*.91,width*.84,z1-1,z1,19,MaterialSurface::Glass);
+						end_panel(length*.93,width*.6,deck,belt,IsometricNightLightsEnabled()?47:12);
 					} else {
 						prism(length*.54,length*.92,width*.86,z1-1,z1,19,MaterialSurface::Glass);
 						/* Side glazing and roof ventilation detail for the train body. */
