@@ -379,6 +379,11 @@ static void DrawTile_Industry(TileInfo *ti)
 	/* Add industry on top of the ground? */
 	image = dits->building.sprite;
 	if (image != 0) {
+		/* Only completed, static land-based original industry tiles. Preserve animation and NewGRF. */
+		if (GetIndustryGfx(ti->tile) < NEW_INDUSTRYTILEOFFSET && IsIndustryCompleted(ti->tile) &&
+			!indts->anim_state && dits->draw_proc == 0 && !IsTileOnWater(ti->tile) &&
+			!IsTransparencySet(TransparencyOption::Industries) &&
+			AddIsometricAsset(ti->x, ti->y, ti->z, *dits, IsometricAssetKind::Industry, static_cast<uint8_t>(gfx))) return;
 		AddSortableSpriteToDraw(image, SpriteLayoutPaletteTransform(image, dits->building.pal, GetColourPalette(ind->random_colour)),
 			*ti, *dits, IsTransparencySet(TransparencyOption::Industries));
 
