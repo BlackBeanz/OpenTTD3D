@@ -360,6 +360,13 @@ void Blitter_40bppAnim::Draw(Blitter::BlitterParams *bp, BlitterMode mode, ZoomL
 	}
 }
 
+void Blitter_40bppAnim::CopyMaterialSpan(void *dst, const Colour *src, int width)
+{
+	if (width <= 0) return;
+	Blitter_32bppBase::CopyMaterialSpan(dst,src,width);
+	if (!_screen_disable_anim) std::fill_n(ScreenToAnimationBuffer(dst),width,uint8_t{0});
+}
+
 void Blitter_40bppAnim::DrawMaterialSpan(void *dst, int width, Colour colour, PixelColour fallback)
 {
 	if (width <= 0) return;
