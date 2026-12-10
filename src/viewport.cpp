@@ -69,6 +69,8 @@
 #include "timer/timer_game_tick.h"
 #include "viewport_func.h"
 #include "table/isometric_materials.h"
+#include "isometric_pbr.h"
+#include <unordered_map>
 #include "station_base.h"
 #include "station_func.h"
 #include "waypoint_base.h"
@@ -1730,13 +1732,49 @@ void ViewportSign::MarkDirty(ZoomLevel maxzoom) const
 using MeshVertex = Coord3D<int>;
 
 using MaterialSurface = IsometricMaterials::Surface;
+using ShadedMaterial = std::array<Colour,64>;
+
+/** Cache shaded texels by quantized face basis, material, colour and light phase. */
+static const ShadedMaterial &GetShadedMaterial(MaterialSurface surface, uint8_t base, IsometricPbr::Vec normal, IsometricPbr::Vec tangent)
+{
+	using namespace IsometricPbr;
+	static std::unordered_map<uint64_t,ShadedMaterial> cache;
+	static int cached_phase = -1;
+	const int phase = IsometricLightPhase();
+	if (cached_phase != phase || cache.size() >= 2048) {
+		cache.clear();
+		cached_phase = phase;
+	}
+	normal = Normalize(normal);
+	if (Dot(normal,{1,1,1}) < 0) normal = normal*(-1);
+	tangent = Normalize(tangent);
+	auto q = [](double v) { return static_cast<uint64_t>(std::clamp<int>(static_cast<int>(std::lround(v*7))+7,0,14)); };
+	uint64_t key = (static_cast<uint64_t>(surface)<<8) | base;
+	for (double component : {normal.x,normal.y,normal.z,tangent.x,tangent.y,tangent.z}) key = (key<<4)|q(component);
+	auto [it, inserted] = cache.try_emplace(key);
+	if (!inserted) return it->second;
+	auto canonical = [&](Vec v) { return Normalize({static_cast<double>(q(v.x))-7,static_cast<double>(q(v.y))-7,static_cast<double>(q(v.z))-7}); };
+	normal = canonical(normal);
+	tangent = canonical(tangent);
+	const double angle = (phase-12)*6.283185307179586/VISUAL_PHASES;
+	const Vec light{std::cos(angle),-0.45,std::max(0.12,std::sin(angle))};
+	const auto &maps = IsometricMaterials::PbrAtlas[static_cast<size_t>(surface)];
+	for (size_t i=0;i<maps.size();++i) {
+		const size_t index = surface == MaterialSurface::Water ? ((i + static_cast<size_t>(phase)*9) & 63) : i;
+		const auto &texel = maps[index];
+		const Colour palette = _cur_palette.palette[std::clamp<int>(base+texel.albedo,1,215)];
+		const Rgb rgb = Shade({palette.r,palette.g,palette.b},texel,normal,tangent,light,std::sin(angle));
+		it->second[i] = Colour(rgb.r,rgb.g,rgb.b);
+	}
+	return it->second;
+}
 
 /** Affine UV rasterization in projected screen space, clipped to the dirty DPI.
  * Native palette blitter handles 8/32/40bpp and associated animation buffers.
  * Runs of identical texels are batched. The solid polygon beneath closes
  * rasterization cracks along shared edges and at terrain/sprite transitions. */
 static void DrawTexturedTriangle(std::array<Point, 3> p, std::array<Point, 3> uv,
-		uint8_t base, const IsometricMaterials::Texture &texture, const DrawPixelInfo &dp)
+		uint8_t base, const IsometricMaterials::Texture &texture, const DrawPixelInfo &dp, const ShadedMaterial *pbr)
 {
 	for (auto &v : p) {
 		v.x = (v.x - dp.left) * 2;
@@ -1762,8 +1800,12 @@ static void DrawTexturedTriangle(std::array<Point, 3> p, std::array<Point, 3> uv
 		int run_x = x0, run_colour = -1;
 		auto flush = [&](int end) {
 			/* Base-colour spans are already covered by the solid polygon. */
-			if (run_colour >= 0 && run_colour != base && end > run_x) {
-				blitter->DrawRect(blitter->MoveTo(dp.dst_ptr, run_x, y), end - run_x, 1, PixelColour{static_cast<uint8_t>(run_colour)});
+			if (run_colour < 0 || end <= run_x) return;
+			void *dst = blitter->MoveTo(dp.dst_ptr,run_x,y);
+			if (pbr != nullptr) {
+				blitter->DrawMaterialSpan(dst,end-run_x,(*pbr)[run_colour],PixelColour{base});
+			} else if (run_colour != base) {
+				blitter->DrawRect(dst,end-run_x,1,PixelColour{static_cast<uint8_t>(run_colour)});
 			}
 		};
 		for (int x = x0; x < x1; ++x) {
@@ -1775,7 +1817,7 @@ static void DrawTexturedTriangle(std::array<Point, 3> p, std::array<Point, 3> uv
 			if (w0 >= 0 && w1 >= 0 && w2 >= 0) {
 				const auto u = static_cast<size_t>(std::clamp<int64_t>((w0 * uv[0].x + w1 * uv[1].x + w2 * uv[2].x) / area, 0, 7));
 				const auto v = static_cast<size_t>(std::clamp<int64_t>((w0 * uv[0].y + w1 * uv[1].y + w2 * uv[2].y) / area, 0, 7));
-				colour = std::clamp<int>(base + texture[v * 8 + u], 1, 215);
+				colour = pbr != nullptr ? static_cast<int>(v*8+u) : std::clamp<int>(base + texture[v * 8 + u], 1, 215);
 			}
 			if (colour != run_colour) {
 				flush(x);
@@ -1809,11 +1851,19 @@ static void DrawMeshFace(const std::array<MeshVertex, N> &vertices, uint8_t colo
 	/* Texture LOD: strategic zoom uses solid faces rather than noisy texels. */
 	if (textures_disabled || surface == MaterialSurface::Solid || zoom > ZoomLevel::Normal) return;
 	const auto &texture = IsometricMaterials::Get(surface);
+	static const bool pbr_disabled = std::getenv("OPENTTD_NO_PBR") != nullptr;
+	const ShadedMaterial *pbr = nullptr;
+	if (!pbr_disabled && BlitterFactory::GetCurrentBlitter()->GetScreenDepth() == 32) {
+		using namespace IsometricPbr;
+		auto edge = [&](size_t i) -> Vec { return {double(vertices[i].x-vertices[0].x),double(vertices[i].y-vertices[0].y),double(vertices[i].z-vertices[0].z)}; };
+		const Vec tangent = edge(1);
+		pbr = &GetShadedMaterial(surface,colour,Cross(tangent,edge(N-1)),tangent);
+	}
 	if constexpr (N == 4) {
-		DrawTexturedTriangle({projected[0], projected[1], projected[2]}, {Point{0, 0}, Point{8, 0}, Point{8, 8}}, colour, texture, dp);
-		DrawTexturedTriangle({projected[0], projected[2], projected[3]}, {Point{0, 0}, Point{8, 8}, Point{0, 8}}, colour, texture, dp);
+		DrawTexturedTriangle({projected[0], projected[1], projected[2]}, {Point{0, 0}, Point{8, 0}, Point{8, 8}}, colour, texture, dp, pbr);
+		DrawTexturedTriangle({projected[0], projected[2], projected[3]}, {Point{0, 0}, Point{8, 8}, Point{0, 8}}, colour, texture, dp, pbr);
 	} else if constexpr (N == 3) {
-		DrawTexturedTriangle({projected[0], projected[1], projected[2]}, {Point{0, 0}, Point{8, 0}, Point{4, 8}}, colour, texture, dp);
+		DrawTexturedTriangle({projected[0], projected[1], projected[2]}, {Point{0, 0}, Point{8, 0}, Point{4, 8}}, colour, texture, dp, pbr);
 	}
 }
 
@@ -1912,10 +1962,10 @@ static void DrawIsometricModel(const ParentSpriteToDraw &ps, const IsometricMode
 	auto windows = [&](int bottom, int top, uint8_t glass, int spacing) {
 		if (_cur_dpi->zoom > ZoomLevel::Normal || top <= bottom) return;
 		for (int u = y0 + 1; u + 1 < y1; u += spacing) {
-			DrawMeshFace(std::array{MeshVertex{x1,u,bottom}, MeshVertex{x1,u+1,bottom}, MeshVertex{x1,u+1,top}, MeshVertex{x1,u,top}}, glass);
+			DrawMeshFace(std::array{MeshVertex{x1,u,bottom}, MeshVertex{x1,u+1,bottom}, MeshVertex{x1,u+1,top}, MeshVertex{x1,u,top}}, glass, MaterialSurface::Glass);
 		}
 		for (int u = x0 + 1; u + 1 < x1; u += spacing) {
-			DrawMeshFace(std::array{MeshVertex{u,y1,bottom}, MeshVertex{u+1,y1,bottom}, MeshVertex{u+1,y1,top}, MeshVertex{u,y1,top}}, glass);
+			DrawMeshFace(std::array{MeshVertex{u,y1,bottom}, MeshVertex{u+1,y1,bottom}, MeshVertex{u+1,y1,top}, MeshVertex{u,y1,top}}, glass, MaterialSurface::Glass);
 		}
 	};
 	if (model.kind >= IsometricAssetKind::Train) {
