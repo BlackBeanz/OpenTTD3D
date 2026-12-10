@@ -2124,6 +2124,79 @@ static void DrawMeshFace(const std::array<MeshVertex,N> &original,uint8_t colour
 	_pending_mesh_faces.push_back(face);
 }
 
+/** Close-range geometry is bounded by native object/tile footprints. */
+static bool IsometricDetailedModels()
+{
+	static const bool simple=std::getenv("OPENTTD_SIMPLE_MODELS")!=nullptr;
+	return !simple && _cur_dpi->zoom<=ZoomLevel::Normal;
+}
+
+/** Chamfered eight-sided cross section, integer world coordinates.
+ * Degenerate narrow facets collapse harmlessly; only camera-facing sides draw. */
+static std::array<MeshVertex,8> MeshRing(int x0,int y0,int x1,int y1,int z)
+{
+	const int cx=std::max(1,(x1-x0)/4),cy=std::max(1,(y1-y0)/4);
+	const int ax=std::min(x0+cx,(x0+x1)/2),bx=std::max(x1-cx,(x0+x1)/2);
+	const int ay=std::min(y0+cy,(y0+y1)/2),by=std::max(y1-cy,(y0+y1)/2);
+	return {{{ax,y0,z},{bx,y0,z},{x1,ay,z},{x1,by,z},{bx,y1,z},{ax,y1,z},{x0,by,z},{x0,ay,z}}};
+}
+
+static void DrawMeshRingSides(const std::array<MeshVertex,8> &lower,const std::array<MeshVertex,8> &upper,uint8_t colour,MaterialSurface surface)
+{
+	for(size_t i=0;i<8;++i) {
+		const size_t j=(i+1)%8;
+		const auto p=lower[i],q=lower[j];
+		if((q.y-p.y)-(q.x-p.x)<=0)continue;
+		const int shade=(q.y-p.y)>(p.x-q.x)?-1:0;
+		DrawMeshFace(std::array{lower[i],lower[j],upper[j],upper[i]},static_cast<uint8_t>(colour+shade),surface);
+	}
+}
+
+static void DrawMeshRingTop(const std::array<MeshVertex,8> &ring,MeshVertex centre,uint8_t colour,MaterialSurface surface)
+{
+	for(size_t i=0;i<8;++i)DrawMeshFace(std::array{ring[i],ring[(i+1)%8],centre},colour,surface);
+}
+
+static void DrawMeshBevel(int x0,int y0,int z0,int x1,int y1,int z1,uint8_t colour,MaterialSurface surface)
+{
+	if(x1<=x0||y1<=y0||z1<=z0)return;
+	const auto low=MeshRing(x0,y0,x1,y1,z0);
+	const int ix=x1-x0>=4?1:0,iy=y1-y0>=4?1:0;
+	const auto high=MeshRing(x0+ix,y0+iy,x1-ix,y1-iy,z1);
+	DrawMeshRingSides(low,high,colour,surface);
+	DrawMeshRingTop(high,{(x0+x1)/2,(y0+y1)/2,z1},colour,surface);
+}
+
+/** Deterministic terrain decoration: no extra map entities or RNG changes. */
+static void DrawIsometricTerrainDetail(int x,int y,int z,IsometricSurface type,MaterialSurface surface)
+{
+	static const bool disabled=std::getenv("OPENTTD_NO_TERRAIN_DETAILS")!=nullptr;
+	if(disabled || !IsometricDetailedModels() || !IsValidTile(TileXY(x/TILE_SIZE,y/TILE_SIZE)) ||
+		GetTileType(TileXY(x/TILE_SIZE,y/TILE_SIZE))!=TileType::Clear)return;
+	AutoRestoreBackup detail_uv(_mesh_ground_uv,false);
+	const uint32_t seed=static_cast<uint32_t>(x)*73856093u^static_cast<uint32_t>(y)*19349663u;
+	const auto at=[&](int n){return 3+static_cast<int>((seed>>(n%24))%9);};
+	if(type==IsometricSurface::Rock || type==IsometricSurface::Rough) {
+		const int count=type==IsometricSurface::Rock?2:1;
+		for(int i=0;i<count;++i) {
+			const int px=x+at(i*5),py=y+at(i*5+9),r=type==IsometricSurface::Rock?2:1;
+			const int h=1+static_cast<int>((seed>>(i*4+3))%3);
+			DrawMeshBevel(px-r,py-r,z,px+r,py+r,z+h,8,MaterialSurface::Stone);
+			if(h>=2 && IsometricShadowsEnabled(_cur_dpi->zoom))_vd.isometric_casters.push_back({px-r,py-r,z,px+r,py+r,z+h});
+		}
+	} else if(type==IsometricSurface::Field) {
+		/* Raised crop rows terminate before the native fence line. */
+		for(int u=3;u<=12;u+=3) {
+			const MeshVertex a{x+u,y+2,z},b{x+u+1,y+2,z+1},c{x+u+1,y+14,z+1},d{x+u,y+14,z};
+			DrawMeshFace(std::array{a,b,c,d},55,MaterialSurface::Field);
+			DrawMeshFace(std::array{b,MeshVertex{x+u+2,y+2,z},MeshVertex{x+u+2,y+14,z},c},56,MaterialSurface::Field);
+		}
+	} else if(surface==MaterialSurface::Grass && (seed&7u)==0) {
+		const int px=x+at(0),py=y+at(11);
+		DrawMeshBevel(px-1,py-1,z,px+1,py+1,z+1,88,MaterialSurface::Grass);
+	}
+}
+
 /** Ground faces share map-corner heights; slope lighting is stable across zooms. */
 static void DrawIsometricGround(const TileSpriteToDraw &ground)
 {
@@ -2209,7 +2282,10 @@ static void DrawIsometricGround(const TileSpriteToDraw &ground)
 		}
 		const bool road = IsRoadSurface(type);
 		const bool rail = IsRailSurface(type);
-		if (!road && !rail) return;
+		if (!road && !rail) {
+			DrawIsometricTerrainDetail(x,y,a.z,type,surface);
+			return;
+		}
 		const bool along_x = type == IsometricSurface::RoadX || type == IsometricSurface::RailX ||
 			type == IsometricSurface::UrbanRoadX || type == IsometricSurface::BareRoadX || type == IsometricSurface::BareRailX;
 		/* Flat surface decals share the tile plane: no visible seams at edges. */
@@ -2238,7 +2314,12 @@ static void DrawIsometricGround(const TileSpriteToDraw &ground)
 		const int shade = nx + ny > 0 ? 1 : nx + ny < 0 ? -1 : 0;
 		DrawMeshFace(std::array{p, q, r}, static_cast<uint8_t>(base + shade), surface);
 	};
-	if (std::abs(a.z + c.z - centre * 2) <= std::abs(b.z + d.z - centre * 2)) {
+	/* Where neither diagonal reproduces native centre height, use a centre
+	 * vertex instead. Tile borders always keep the exact shared corner heights. */
+	if (std::min(std::abs(a.z+c.z-centre*2),std::abs(b.z+d.z-centre*2))>1) {
+		const MeshVertex mid{x+size/2,y+size/2,centre};
+		face(a,b,mid);face(b,c,mid);face(c,d,mid);face(d,a,mid);
+	} else if (std::abs(a.z + c.z - centre * 2) <= std::abs(b.z + d.z - centre * 2)) {
 		face(a, b, c);
 		face(a, c, d);
 	} else {
@@ -2267,8 +2348,34 @@ static void DrawIsometricModel(const ParentSpriteToDraw &ps, const IsometricMode
 	const int y0 = ps.ymin, y1 = ps.ymax + 1;
 	const int z0 = ps.zmin, z1 = ps.zmax + 1;
 	const int x = (x0 + x1) / 2, y = (y0 + y1) / 2;
+	const bool detail=IsometricDetailedModels();
 	if (model.kind == IsometricAssetKind::Tree) {
 		const int canopy = z0 + (z1 - z0) / 3;
+		if(detail && z1-z0>=8 && x1-x0>=4 && y1-y0>=4) {
+			const int height=z1-z0;
+			const bool conifer=model.material%3==0;
+			DrawMeshBevel(x-1,y-1,z0,x+1,y+1,canopy+2,34,MaterialSurface::Wood);
+			if(conifer) {
+				for(int tier=0;tier<3;++tier) {
+					const int inset=tier/2;
+						const int bottom=canopy+tier*(z1-canopy)/4;
+					const int top=std::min(z1,bottom+height/2);
+					const auto ring=MeshRing(x0+inset,y0+inset,x1-inset,y1-inset,bottom);
+					for(size_t i=0;i<8;++i) {
+						const auto p=ring[i],q=ring[(i+1)%8];
+						if((q.y-p.y)-(q.x-p.x)>0)DrawMeshFace(std::array{p,q,MeshVertex{x,y,top}},static_cast<uint8_t>(88+tier),MaterialSurface::Grass);
+					}
+				}
+			} else {
+				const auto low=MeshRing(x0+1,y0+1,x1-1,y1-1,canopy);
+				const auto middle=MeshRing(x0,y0,x1,y1,z0+height*2/3);
+				const auto upper=MeshRing(x0+1,y0+1,x1-1,y1-1,z1-2);
+				DrawMeshRingSides(low,middle,88,MaterialSurface::Grass);
+				DrawMeshRingSides(middle,upper,90,MaterialSurface::Grass);
+				DrawMeshRingTop(upper,{x,y,z1},91,MaterialSurface::Grass);
+			}
+			return;
+		}
 		DrawMeshBox(x - 1, y - 1, z0, x + 1, y + 1, canopy + 1, 33, 34, 35, MaterialSurface::Wood);
 		const MeshVertex b{x1, y0, canopy}, c{x1, y1, canopy}, d{x0, y1, canopy}, tip{x, y, z1};
 		DrawMeshFace(std::array{b, c, tip}, 85, MaterialSurface::Grass);
@@ -2279,11 +2386,12 @@ static void DrawIsometricModel(const ParentSpriteToDraw &ps, const IsometricMode
 	/* Asset details remain within the original sprite sorting bounds. */
 	auto windows = [&](int bottom, int top, uint8_t glass, int spacing) {
 		if (_cur_dpi->zoom > ZoomLevel::Normal || top <= bottom) return;
-		for (int u = y0 + 1; u + 1 < y1; u += spacing) {
-			DrawMeshFace(std::array{MeshVertex{x1,u,bottom}, MeshVertex{x1,u+1,bottom}, MeshVertex{x1,u+1,top}, MeshVertex{x1,u,top}}, glass, MaterialSurface::Glass);
+		const int width=detail?2:1;
+		for (int u = y0 + 1; u + width < y1; u += spacing) {
+			DrawMeshFace(std::array{MeshVertex{x1,u,bottom}, MeshVertex{x1,u+width,bottom}, MeshVertex{x1,u+width,top}, MeshVertex{x1,u,top}}, glass, MaterialSurface::Glass);
 		}
-		for (int u = x0 + 1; u + 1 < x1; u += spacing) {
-			DrawMeshFace(std::array{MeshVertex{u,y1,bottom}, MeshVertex{u+1,y1,bottom}, MeshVertex{u+1,y1,top}, MeshVertex{u,y1,top}}, glass, MaterialSurface::Glass);
+		for (int u = x0 + 1; u + width < x1; u += spacing) {
+			DrawMeshFace(std::array{MeshVertex{u,y1,bottom}, MeshVertex{u+width,y1,bottom}, MeshVertex{u+width,y1,top}, MeshVertex{u,y1,top}}, glass, MaterialSurface::Glass);
 		}
 	};
 	if (model.kind == IsometricAssetKind::DepotWall || model.kind == IsometricAssetKind::DepotRoof) {
@@ -2378,18 +2486,43 @@ static void DrawIsometricModel(const ParentSpriteToDraw &ps, const IsometricMode
 		DrawMeshBox(x0,y0,z0,x1,y1,roof,wall-1,wall,wall+1,masonry ? MaterialSurface::Brick : MaterialSurface::Metal,MaterialSurface::Metal);
 		windows(z0+2,std::min(z0+5,roof),18,4);
 		if (chimney) {
-			DrawMeshBox(x0+1,y0+1,roof,x0+3,y0+3,z1,73,75,3,MaterialSurface::Brick);
+			if(detail) {
+				DrawMeshBevel(x0+1,y0+1,roof,x0+4,y0+4,z1-1,75,MaterialSurface::Brick);
+				DrawMeshBox(x0+1,y0+1,z1-1,x0+4,y0+4,z1,5,6,3,MaterialSurface::Metal);
+			} else DrawMeshBox(x0+1,y0+1,roof,x0+3,y0+3,z1,73,75,3,MaterialSurface::Brick);
 		} else if (roof < z1) {
-			DrawMeshBox(x0,y0,roof,x1,y1,z1,5,6,8,MaterialSurface::Metal,MaterialSurface::Metal);
+			if(detail && x1-x0>=6 && y1-y0>=6) {
+				if(model.material%3==1) {
+					/* Three sawtooth roof bays, each with an illuminated-facing clerestory. */
+					for(int u=x0;u<x1;u+=4) {
+						const int end=std::min(x1,u+4);
+						const MeshVertex a{u,y0,roof},b{end,y0,z1},c{end,y1,z1},d{u,y1,roof};
+						DrawMeshFace(std::array{a,b,c,d},8,MaterialSurface::Metal);
+						DrawMeshFace(std::array{MeshVertex{end,y0,roof},MeshVertex{end,y1,roof},c,b},19,MaterialSurface::Glass);
+					}
+				} else {
+					DrawMeshBevel(x0+1,y0+1,roof,x1-1,y1-1,z1,8,MaterialSurface::Metal);
+				}
+			} else DrawMeshBox(x0,y0,roof,x1,y1,z1,5,6,8,MaterialSurface::Metal,MaterialSurface::Metal);
 		}
 		return;
 	}
 
 	const uint8_t wall = static_cast<uint8_t>(35 + model.material % 3);
-	const bool pitched = z1 - z0 <= 24 && z1 - z0 >= 8 && x1 - x0 >= 5 && y1 - y0 >= 5;
+	const bool pitched = z1 - z0 <= 24 && z1 - z0 >= 8 && x1 - x0 >= 5 && y1 - y0 >= 5 && (!detail || model.material%4!=0);
 	const int eaves = pitched ? z1 - 4 : z1;
 	DrawMeshBox(x0, y0, z0, x1, y1, eaves, wall - 2, wall - 1, wall, MaterialSurface::Brick, MaterialSurface::Roof);
 	for (int floor = z0 + 2; floor + 2 < eaves; floor += 5) windows(floor, floor + 2, 19, 4);
+	if(detail && eaves-z0>=5 && x1-x0>=5 && y1-y0>=5) {
+		/* Stone plinth and front door; coplanar trim follows walls, never
+		 * extends beyond authoritative footprint. */
+		DrawMeshFace(std::array{MeshVertex{x1,y0,z0},MeshVertex{x1,y1,z0},MeshVertex{x1,y1,z0+1},MeshVertex{x1,y0,z0+1}},8,MaterialSurface::Stone);
+		DrawMeshFace(std::array{MeshVertex{x0,y1,z0},MeshVertex{x1,y1,z0},MeshVertex{x1,y1,z0+1},MeshVertex{x0,y1,z0+1}},9,MaterialSurface::Stone);
+		DrawMeshFace(std::array{MeshVertex{x-1,y1,z0},MeshVertex{x+1,y1,z0},MeshVertex{x+1,y1,z0+3},MeshVertex{x-1,y1,z0+3}},34,MaterialSurface::Wood);
+		for(int floor=z0+4;floor<eaves;floor+=5) {
+			DrawMeshFace(std::array{MeshVertex{x1,y0,floor},MeshVertex{x1,y1,floor},MeshVertex{x1,y1,floor+1},MeshVertex{x1,y0,floor+1}},wall-1,MaterialSurface::Concrete);
+		}
+	}
 	if (pitched) {
 		const MeshVertex a{x0, y0, eaves}, b{x1, y0, eaves}, c{x1, y1, eaves}, d{x0, y1, eaves};
 		const MeshVertex r0{x0, y, z1}, r1{x1, y, z1};
@@ -2397,6 +2530,7 @@ static void DrawIsometricModel(const ParentSpriteToDraw &ps, const IsometricMode
 		DrawMeshFace(std::array{a, b, r1, r0}, roof - 1, MaterialSurface::Roof);
 		DrawMeshFace(std::array{b, c, r1}, wall - 1, MaterialSurface::Brick);
 		DrawMeshFace(std::array{c, d, r0, r1}, roof, MaterialSurface::Roof);
+		if(detail) DrawMeshFace(std::array{MeshVertex{x0,y,z1},MeshVertex{x1,y,z1},MeshVertex{x1,y+1,z1-1},MeshVertex{x0,y+1,z1-1}},roof-2,MaterialSurface::Roof);
 	}
 }
 
