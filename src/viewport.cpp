@@ -70,6 +70,8 @@
 #include "viewport_func.h"
 #include "table/isometric_materials.h"
 #include "isometric_pbr.h"
+#include "isometric_gpu.h"
+#include <chrono>
 #include <unordered_map>
 #include "station_base.h"
 #include "station_func.h"
@@ -1871,7 +1873,7 @@ static void DrawTexturedTriangle(std::array<Point, 3> p, std::array<Point, 3> uv
 }
 
 template <size_t N>
-static void DrawMeshFace(const std::array<MeshVertex, N> &vertices, uint8_t colour, MaterialSurface surface = MaterialSurface::Solid)
+static void DrawMeshFaceCPU(const std::array<MeshVertex, N> &vertices, uint8_t colour, MaterialSurface surface)
 {
 	const ZoomLevel zoom = _cur_dpi->zoom;
 	DrawPixelInfo dp = *_cur_dpi;
@@ -1906,6 +1908,111 @@ static void DrawMeshFace(const std::array<MeshVertex, N> &vertices, uint8_t colo
 	} else if constexpr (N == 3) {
 		DrawTexturedTriangle({projected[0], projected[1], projected[2]}, {Point{0, 0}, Point{8, 0}, Point{4, 8}}, colour, texture, dp, pbr);
 	}
+}
+
+/** Preserve native painter order: every sprite and shadow pass is a barrier.
+ * CPU replay is authoritative if hardware initialization or rendering fails. */
+struct PendingMeshFace {
+	std::array<MeshVertex,4> points{};
+	uint8_t count,colour;
+	MaterialSurface surface;
+};
+static std::vector<PendingMeshFace> _pending_mesh_faces;
+static bool _isometric_gpu_failed=false;
+
+static bool IsometricGpuEnabled()
+{
+#if defined(_WIN32) && defined(_MSC_VER)
+	static const bool disabled=std::getenv("OPENTTD_CPU_MESH")!=nullptr;
+	return !disabled && !_isometric_gpu_failed && _cur_dpi->zoom<=ZoomLevel::Normal &&
+		BlitterFactory::GetCurrentBlitter()->GetScreenDepth()==32;
+#else
+	return false;
+#endif
+}
+
+static void FlushIsometricGpu()
+{
+	if (_pending_mesh_faces.empty()) return;
+	using Clock=std::chrono::steady_clock;
+	static const bool stats=std::getenv("OPENTTD_GPU_STATS")!=nullptr;
+	static const bool force=std::getenv("OPENTTD_GPU_FORCE")!=nullptr;
+	static const bool textures_disabled=std::getenv("OPENTTD_NO_TEXTURES")!=nullptr;
+	static const bool pbr_disabled=std::getenv("OPENTTD_NO_PBR")!=nullptr;
+	static uint64_t gpu_batches=0,cpu_batches=0,gpu_faces=0,cpu_faces=0;
+	static double gpu_ms=0,cpu_ms=0;
+	const auto start=Clock::now();
+	const size_t count=_pending_mesh_faces.size();
+	bool rendered=false;
+	/* Avoid a synchronous readback for small, interleaved sprite runs. */
+	if (IsometricGpuEnabled() && (count>=24 || force)) {
+		static std::vector<IsometricGpuVertex> vertices;
+		vertices.clear();
+		vertices.reserve(count*6);
+		const ZoomLevel zoom=_cur_dpi->zoom;
+		DrawPixelInfo dp=*_cur_dpi;
+		dp.left=UnScaleByZoom(dp.left,zoom);
+		dp.top=UnScaleByZoom(dp.top,zoom);
+		dp.width=UnScaleByZoom(dp.width,zoom);
+		dp.height=UnScaleByZoom(dp.height,zoom);
+		dp.zoom=ZoomLevel::Min;
+		for (const auto &face:_pending_mesh_faces) {
+			using namespace IsometricPbr;
+			auto edge=[&](size_t i)->Vec {
+				return {double(face.points[i].x-face.points[0].x),double(face.points[i].y-face.points[0].y),double(face.points[i].z-face.points[0].z)};
+			};
+			const Vec t=Normalize(edge(1)),n=Normalize(Cross(t,edge(face.count-1)));
+			const float mode=textures_disabled || face.surface==MaterialSurface::Solid ? 0.f : pbr_disabled ? 1.f : 2.f;
+			auto push=[&](int i,float u,float v) {
+				const auto &p=face.points[i];
+				const Point xy=RemapCoords(p.x,p.y,p.z);
+				vertices.push_back({float(UnScaleByZoom(xy.x,zoom)-dp.left),float(UnScaleByZoom(xy.y,zoom)-dp.top),u,v,
+					float(n.x),float(n.y),float(n.z),float(t.x),float(t.y),float(t.z),
+					float(face.colour),float(static_cast<uint8_t>(face.surface)),mode});
+			};
+			push(0,0,0);push(1,1,0);push(2,face.count==4?1.f:.5f,1);
+			if (face.count==4) { push(0,0,0);push(2,1,1);push(3,0,1); }
+		}
+		const int phase=IsometricLightPhase();
+		const double angle=(phase-12)*6.283185307179586/VISUAL_PHASES;
+		const IsometricGpuLight light{float(std::cos(angle)),-0.45f,float(std::max(0.12,std::sin(angle))),float(std::sin(angle))};
+		rendered=DrawIsometricGpuBatch(vertices,dp,light,phase);
+		if (!rendered) {
+			_isometric_gpu_failed=true;
+			Debug(Facility::Driver,Severity::Error,"Isometric GPU: batch failed, reverting to software meshes for this session");
+		}
+	}
+	if (!rendered) {
+		for (const auto &f:_pending_mesh_faces) {
+			if (f.count==3) DrawMeshFaceCPU(std::array{f.points[0],f.points[1],f.points[2]},f.colour,f.surface);
+			else DrawMeshFaceCPU(f.points,f.colour,f.surface);
+		}
+	}
+	const double elapsed=std::chrono::duration<double,std::milli>(Clock::now()-start).count();
+	if (rendered) { ++gpu_batches;gpu_faces+=count;gpu_ms+=elapsed; }
+	else { ++cpu_batches;cpu_faces+=count;cpu_ms+=elapsed; }
+	if (stats && (gpu_batches+cpu_batches)%120==0) {
+		Debug(Facility::Driver,Severity::Error,"Isometric mesh totals: GPU batches={} faces={} ms={:.2f}; CPU batches={} faces={} ms={:.2f}",
+			gpu_batches,gpu_faces,gpu_ms,cpu_batches,cpu_faces,cpu_ms);
+	}
+	_pending_mesh_faces.clear();
+}
+
+template <size_t N>
+static void DrawMeshFace(const std::array<MeshVertex,N> &vertices,uint8_t colour,MaterialSurface surface=MaterialSurface::Solid)
+{
+	static_assert(N==3 || N==4);
+	if (!IsometricGpuEnabled()) {
+		FlushIsometricGpu();
+		DrawMeshFaceCPU(vertices,colour,surface);
+		return;
+	}
+	if (_pending_mesh_faces.size()>=32768) FlushIsometricGpu();
+	if (!IsometricGpuEnabled()) { DrawMeshFaceCPU(vertices,colour,surface);return; }
+	PendingMeshFace face{};
+	std::copy(vertices.begin(),vertices.end(),face.points.begin());
+	face.count=N;face.colour=colour;face.surface=surface;
+	_pending_mesh_faces.push_back(face);
 }
 
 /** Ground faces share map-corner heights; slope lighting is stable across zooms. */
@@ -2262,6 +2369,7 @@ static void ViewportDrawTileSprites(const TileSpriteToDrawVector *tstdv)
 		if (ts.mesh) {
 			DrawIsometricGround(ts);
 		} else {
+			FlushIsometricGpu();
 			DrawSpriteViewport(ts.image, ts.pal, ts.x, ts.y, ts.sub);
 		}
 	}
@@ -2395,6 +2503,7 @@ static void ViewportDrawParentSprites(const ParentSpriteToSortVector *psd, const
 {
 	for (const ParentSpriteToDraw *ps : *psd) {
 		if (ps->image != SPR_EMPTY_BOUNDING_BOX) {
+			FlushIsometricGpu();
 			DrawSpriteViewport(ps->image, ps->pal, ps->x, ps->y, ps->sub);
 		} else {
 			const size_t index = static_cast<size_t>(ps - _vd.parent_sprites_to_draw.data());
@@ -2404,6 +2513,7 @@ static void ViewportDrawParentSprites(const ParentSpriteToSortVector *psd, const
 		}
 
 		int child_idx = ps->first_child;
+		if (child_idx>=0) FlushIsometricGpu();
 		while (child_idx >= 0) {
 			const ChildScreenSpriteToDraw *cs = &(*csstdv)[child_idx];
 			child_idx = cs->next;
@@ -2521,6 +2631,7 @@ void ViewportDoDraw(const Viewport &vp, int left, int top, int right, int bottom
 	DrawTextEffects(&_vd.dpi);
 
 	if (!_vd.tile_sprites_to_draw.empty()) ViewportDrawTileSprites(&_vd.tile_sprites_to_draw);
+	FlushIsometricGpu();
 	DrawIsometricShadows();
 
 	for (auto &psd : _vd.parent_sprites_to_draw) {
@@ -2529,6 +2640,7 @@ void ViewportDoDraw(const Viewport &vp, int left, int top, int right, int bottom
 
 	_vp_sprite_sorter(&_vd.parent_sprites_to_sort);
 	ViewportDrawParentSprites(&_vd.parent_sprites_to_sort, &_vd.child_screen_sprites_to_draw);
+	FlushIsometricGpu();
 	ApplyIsometricWorldLighting();
 
 	if (_draw_bounding_boxes) ViewportDrawBoundingBoxes(&_vd.parent_sprites_to_sort);
