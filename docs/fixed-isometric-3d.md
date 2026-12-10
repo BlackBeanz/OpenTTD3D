@@ -161,3 +161,44 @@ readback to support the existing CPU game framebuffer. It does not yet use
 a shared-device direct presentation path, persistent world chunk meshes,
 GPU shadows or a complete GPU sprite/UI compositor. Full Windows compilation,
 shader execution, smoke test execution and FPS comparisons are pending.
+
+
+## Phase 6 — depth, grounded camera and reduced GPU readback
+
+The default mesh projection now visually increases static house, tree,
+industrial and depot height by 50% (rounded, capped at 32 world units).
+`OPENTTD_DEEP_CAMERA=1` selects 75% instead;
+`OPENTTD_CLASSIC_CAMERA=1` restores the previous mesh proportions.
+Terrain, native sprites, vehicle trajectories, bridge alignment, map
+picking and scrolling keep the original projection. Depot roofs and walls
+share a common anchor. Native sorting bounds remain authoritative, but
+viewport culling and tile invalidation include the added visual height.
+This is a lower-looking **mesh-only** projection, not a global change
+to the terrain camera elevation or rotation.
+
+GPU batches use a D32 floating-point depth buffer. A native painter group
+is assigned to each ground face and model; later groups remain in front
+of earlier groups and the world-facing camera depth resolves occlusion
+within a model. Native sprite barriers remain. A shared directional sun
+lights CPU and GPU materials, and expanded contact/cast shadows increase
+depth cues.
+
+A bounded LRU of exact GPU batch output (24 entries, 48 MiB of payload)
+reuses unchanged rendered pixels without shader submission or synchronous
+readback. Keys include normalized projected vertices, depth, materials,
+lighting phase, dimensions and referenced palette colours; a full
+comparison verifies hash hits. Translation reuse is possible when clipping
+and relative geometry agree. `OPENTTD_NO_GPU_CACHE=1` disables the cache;
+`OPENTTD_GPU_STATS=1` reports hits, misses and estimated payload bytes.
+Cache misses still use the original offscreen GPU readback. This is not
+persistent world chunk geometry or direct GPU presentation, both of
+which remain separate work.
+
+Validation: independently checked height anchors, maximum projection
+padding and ordering inequalities for groups up to 32,768 faces. Full
+Windows compilation, D3D11 shader/depth execution and in-game testing
+remain pending. Check depot doors/roofs, tall buildings at viewport edges,
+tree removal, shadows, mouse tile selection and mixed sprites. Compare
+same save/zoom with classic, default and deep camera; compare cache on/off
+with static lighting and a repeated redraw, then with moving vehicles
+and active day/night.
