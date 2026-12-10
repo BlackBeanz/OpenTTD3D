@@ -1645,11 +1645,18 @@ static void DrawRoadBits(TileInfo *ti)
 		/* DrawFoundation() modifies ti. */
 	}
 
-	/* Keep junctions, roadworks, custom/tram networks and urban pavement native. */
-	const bool simple_road = ti->tileh == SLOPE_FLAT && road_rt == ROADTYPE_ROAD && tram.None() &&
-		(road == ROAD_X || road == ROAD_Y) && !HasRoadWorks(ti->tile) && !IsOnSnowOrDesert(ti->tile) &&
-		(GetRoadside(ti->tile) == Roadside::Grass || GetRoadside(ti->tile) == Roadside::Barren);
-	if (!simple_road || !AddIsometricSurface(ti, road == ROAD_X ? IsometricSurface::RoadX : IsometricSurface::RoadY)) {
+	/* Keep junctions, roadworks, overlays and custom/tram networks native. */
+	const bool simple_road = ti->tileh == SLOPE_FLAT && road_rt == ROADTYPE_ROAD && road_rti != nullptr &&
+		!road_rti->UsesOverlay() && tram.None() && (road == ROAD_X || road == ROAD_Y) &&
+		!HasRoadWorks(ti->tile) && !IsOnSnowOrDesert(ti->tile);
+	const Roadside ground_side = GetRoadside(ti->tile);
+	IsometricSurface ground_surface = road == ROAD_X ? IsometricSurface::RoadX : IsometricSurface::RoadY;
+	if (ground_side == Roadside::Barren) {
+		ground_surface = road == ROAD_X ? IsometricSurface::BareRoadX : IsometricSurface::BareRoadY;
+	} else if (ground_side == Roadside::Paved || ground_side == Roadside::Trees || ground_side == Roadside::StreetLights) {
+		ground_surface = road == ROAD_X ? IsometricSurface::UrbanRoadX : IsometricSurface::UrbanRoadY;
+	}
+	if (!simple_road || !AddIsometricSurface(ti, ground_surface)) {
 		DrawRoadGroundSprites(ti, road, tram, road_rti, tram_rti, GetRoadside(ti->tile), IsOnSnowOrDesert(ti->tile));
 	}
 
