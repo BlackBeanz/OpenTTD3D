@@ -18,6 +18,13 @@
 class Blitter_32bppBase : public Blitter {
 public:
 	uint8_t GetScreenDepth() override { return 32; }
+	void ApplyViewportLighting(void *dst, int width, int height, uint8_t red, uint8_t green, uint8_t blue) override;
+
+	static inline Colour TintViewportColour(Colour c, uint8_t red, uint8_t green, uint8_t blue)
+	{
+		return Colour(static_cast<uint8_t>(c.r * red / 255), static_cast<uint8_t>(c.g * green / 255),
+			static_cast<uint8_t>(c.b * blue / 255), c.a);
+	}
 	void *MoveTo(void *video, int x, int y) override;
 	void SetPixel(void *video, int x, int y, PixelColour colour) override;
 	void DrawLine(void *video, int x, int y, int x2, int y2, int screen_width, int screen_height, PixelColour colour, int width, int dash) override;
