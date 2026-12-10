@@ -280,6 +280,30 @@ void Blitter_32bppAnim::Draw(Blitter::BlitterParams *bp, BlitterMode mode, ZoomL
 	}
 }
 
+void Blitter_32bppAnim::ApplyViewportLighting(void *dst, int width, int height, uint8_t red, uint8_t green, uint8_t blue)
+{
+	if (_screen_disable_anim) {
+		Blitter_32bppBase::ApplyViewportLighting(dst, width, height, red, green, blue);
+		return;
+	}
+	auto *row = static_cast<Colour *>(dst);
+	auto *anim = this->ScreenToAnimationBuffer(dst);
+	const int brightness = (red + green + blue) / 3;
+	for (int y = 0; y < height; ++y, row += _screen.pitch, anim += this->anim_buf_pitch) {
+		for (int x = 0; x < width; ++x) {
+			const uint8_t index = GB(anim[x], 0, 8);
+			if (index >= PALETTE_ANIM_START) {
+				const uint8_t b = static_cast<uint8_t>(GB(anim[x], 8, 8) * brightness / 255);
+				anim[x] = static_cast<uint16_t>(index | (b << 8));
+				row[x] = AdjustBrightness(LookupColourInPalette(index), b);
+			} else {
+				row[x] = TintViewportColour(row[x], red, green, blue);
+				anim[x] = 0;
+			}
+		}
+	}
+}
+
 void Blitter_32bppAnim::DrawColourMappingRect(void *dst, int width, int height, PaletteID pal)
 {
 	if (_screen_disable_anim) {
