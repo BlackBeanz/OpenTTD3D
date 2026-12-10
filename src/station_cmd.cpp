@@ -3360,6 +3360,26 @@ static void DrawTile_Station(TileInfo *ti)
 		}
 	}
 
+	/* Original flat platform layouts: geometry preserves the track corridor.
+	 * Custom, covered and special layouts still use their authored sprites. */
+	const bool mesh_platform = IsRailStation(ti->tile) && gfx < 2 && statspec == nullptr && !IsCustomStationSpecIndex(ti->tile) &&
+		ti->tileh == SLOPE_FLAT && GetRailType(ti->tile) == RAILTYPE_RAIL && rti != nullptr && !rti->UsesOverlay() &&
+		!_settings_client.gui.show_track_reservation && !IsTransparencySet(TransparencyOption::Buildings);
+	if (mesh_platform && AddIsometricNetwork(ti, IsometricSurface::StationTrack, GetRailStationAxis(ti->tile) == Axis::X ? 1 : 2, 2)) {
+		if (!IsInvisibilitySet(TransparencyOption::Buildings)) {
+			const bool axis_x = GetRailStationAxis(ti->tile) == Axis::X;
+			if (axis_x) {
+				AddIsometricAsset(ti->x,ti->y,ti->z,{{0,0,0},{16,4,2},{}},IsometricAssetKind::Platform);
+				AddIsometricAsset(ti->x,ti->y,ti->z,{{0,12,0},{16,4,2},{}},IsometricAssetKind::Platform);
+			} else {
+				AddIsometricAsset(ti->x,ti->y,ti->z,{{0,0,0},{4,16,2},{}},IsometricAssetKind::Platform);
+				AddIsometricAsset(ti->x,ti->y,ti->z,{{12,0,0},{4,16,2},{}},IsometricAssetKind::Platform);
+			}
+		}
+		DrawBridgeMiddle(ti,GetStationBlockedPillars(bridgeable_info,GetStationGfx(ti->tile)));
+		return;
+	}
+
 	bool draw_ground = false;
 
 	if (IsBuoy(ti->tile)) {
@@ -3508,7 +3528,10 @@ static void DrawTile_Station(TileInfo *ti)
 		total_offset = 0;
 	}
 
-	DrawRailTileSeq(ti, t, TransparencyOption::Buildings, total_offset, relocation, palette);
+	const bool mesh_buoy = IsBuoy(ti->tile) && GetCanalSprite(CanalFeature::Buoy,ti->tile) == 0 &&
+		!IsInvisibilitySet(TransparencyOption::Buildings) && !IsTransparencySet(TransparencyOption::Buildings) &&
+		AddIsometricAsset(ti->x,ti->y,ti->z,{{6,6,0},{4,4,5},{}},IsometricAssetKind::Buoy);
+	if (!mesh_buoy) DrawRailTileSeq(ti, t, TransparencyOption::Buildings, total_offset, relocation, palette);
 	DrawBridgeMiddle(ti, GetStationBlockedPillars(bridgeable_info, GetStationGfx(ti->tile)));
 }
 
