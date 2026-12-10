@@ -183,8 +183,10 @@ constexpr int LAST_CHILD_PARENT = -2; ///< Fill last_child of the most recent pa
 
 /** Procedural models use native world-space parent bounds and sort order. */
 /* A separate caster list keeps shadows visible when the model itself is clipped. */
+enum class IsometricCasterShape : uint8_t { Box, Conifer, Broadleaf, PitchedRoof, Rock };
 struct IsometricCaster {
 	int x0, y0, z0, x1, y1, z1;
+	IsometricCasterShape shape=IsometricCasterShape::Box;
 };
 
 struct IsometricModel {
@@ -937,7 +939,11 @@ bool AddIsometricAsset(int x, int y, int z, const SpriteBounds &bounds, Isometri
 	/* Moving casters need a separate expanded vehicle dirty-region path. */
 	if ((kind <= IsometricAssetKind::Industry || kind == IsometricAssetKind::DepotWall) && IsometricShadowsEnabled(_vd.dpi.zoom)) {
 		const int sx = x + bounds.origin.x, sy = y + bounds.origin.y, sz = z + bounds.origin.z;
-		_vd.isometric_casters.push_back({sx, sy, sz, sx + bounds.extent.x, sy + bounds.extent.y, sz + bounds.extent.z});
+		IsometricCasterShape shape=IsometricCasterShape::Box;
+		if(kind==IsometricAssetKind::Tree)shape=material%3==0?IsometricCasterShape::Conifer:IsometricCasterShape::Broadleaf;
+		if(kind==IsometricAssetKind::House && bounds.extent.z>=8 && bounds.extent.z<=24 &&
+			bounds.extent.x>=5 && bounds.extent.y>=5 && material%4!=0)shape=IsometricCasterShape::PitchedRoof;
+		_vd.isometric_casters.push_back({sx, sy, sz, sx + bounds.extent.x, sy + bounds.extent.y, sz + bounds.extent.z,shape});
 	}
 	const int anchor = IsometricModelAnchor(kind,z,z+bounds.origin.z);
 	const int extra = IsometricExtraHeight(z+bounds.origin.z+bounds.extent.z,anchor);
@@ -2192,7 +2198,7 @@ static void DrawIsometricTerrainDetail(int x,int y,int z,IsometricSurface type,M
 			const int px=x+at(i*5),py=y+at(i*5+9),r=type==IsometricSurface::Rock?2:1;
 			const int h=1+static_cast<int>((seed>>(i*4+3))%3);
 			DrawMeshBevel(px-r,py-r,z,px+r,py+r,z+h,8,MaterialSurface::Stone);
-			if(h>=2 && IsometricShadowsEnabled(_cur_dpi->zoom))_vd.isometric_casters.push_back({px-r,py-r,z,px+r,py+r,z+h});
+			if(h>=2 && IsometricShadowsEnabled(_cur_dpi->zoom))_vd.isometric_casters.push_back({px-r,py-r,z,px+r,py+r,z+h,IsometricCasterShape::Rock});
 		}
 	} else if(type==IsometricSurface::Field) {
 		/* Raised crop rows terminate before the native fence line. */
@@ -2593,36 +2599,61 @@ static void DrawIsometricShadows()
 	for (const auto &caster : _vd.isometric_casters) {
 		/* A tight ambient contact shadow gives grounded objects depth even at noon.
 		 * Sample the ground at each corner, retaining native terrain alignment. */
+		const int cx=(caster.x0+caster.x1)/2,cy=(caster.y0+caster.y1)/2;
+		const bool tree=caster.shape==IsometricCasterShape::Conifer || caster.shape==IsometricCasterShape::Broadleaf;
+		const int bx0=tree?cx-1:caster.x0,by0=tree?cy-1:caster.y0;
+		const int bx1=tree?cx+1:caster.x1,by1=tree?cy+1:caster.y1;
 		if (IsometricDepthEnabled()) {
 			const std::array<Point,4> contact{
-				project_ground(caster.x0-1,caster.y0-1),project_ground(caster.x1+1,caster.y0-1),
-				project_ground(caster.x1+1,caster.y1+1),project_ground(caster.x0-1,caster.y1+1)};
+				project_ground(bx0-1,by0-1),project_ground(bx1+1,by0-1),
+				project_ground(bx1+1,by1+1),project_ground(bx0-1,by1+1)};
 			GfxFillPolygon(contact,PALETTE_TO_TRANSPARENT,FillRectMode::Recolour);
 		}
 		if (light.sunlight <= 0.12) continue;
-		const int height = std::min(caster.z1 - caster.z0 + IsometricExtraHeight(caster.z1,caster.z0), 2*static_cast<int>(TILE_SIZE));
-		const int dx = static_cast<int>(std::lround(height * light.shadow_x));
-		const int dy = static_cast<int>(std::lround(height * light.shadow_y));
-		if (dx == 0 && dy == 0) continue;
-
-		std::array<Point, 8> points{
-			project_ground(caster.x0, caster.y0), project_ground(caster.x1, caster.y0),
-			project_ground(caster.x1, caster.y1), project_ground(caster.x0, caster.y1),
-			project_ground(caster.x0 + dx, caster.y0 + dy), project_ground(caster.x1 + dx, caster.y0 + dy),
-			project_ground(caster.x1 + dx, caster.y1 + dy), project_ground(caster.x0 + dx, caster.y1 + dy)
+		/* Shape-aware convex shadow silhouettes: trunk/crown, roof ridge,
+		 * or beveled rock instead of a full-height rectangular extrusion. */
+		const int raw_height=caster.z1-caster.z0;
+		const int extra=caster.shape==IsometricCasterShape::Rock?0:IsometricExtraHeight(caster.z1,caster.z0);
+		const int height=std::min(raw_height+extra,2*static_cast<int>(TILE_SIZE));
+		const int dx=static_cast<int>(std::lround(height*light.shadow_x));
+		const int dy=static_cast<int>(std::lround(height*light.shadow_y));
+		if(dx==0 && dy==0)continue;
+		std::array<Point,16> points{};
+		size_t count=0;
+		auto add=[&](int x,int y,double relative) {
+			points[count++]=project_ground(x+static_cast<int>(std::lround(dx*relative)),y+static_cast<int>(std::lround(dy*relative)));
 		};
-		std::sort(points.begin(), points.end(), [](Point a, Point b) { return a.x < b.x || (a.x == b.x && a.y < b.y); });
-		std::array<Point, 16> hull{};
-		size_t n = 0;
-		for (const auto &p : points) {
-			while (n >= 2 && cross(hull[n - 2], hull[n - 1], p) <= 0) --n;
-			hull[n++] = p;
+		auto rect=[&](int x0,int y0,int x1,int y1,double relative) {
+			add(x0,y0,relative);add(x1,y0,relative);add(x1,y1,relative);add(x0,y1,relative);
+		};
+		rect(bx0,by0,bx1,by1,0);
+		if(tree) {
+			const double crown=caster.shape==IsometricCasterShape::Conifer?0.34:0.66;
+			rect(caster.x0,caster.y0,caster.x1,caster.y1,crown);
+			if(caster.shape==IsometricCasterShape::Broadleaf)rect(caster.x0+1,caster.y0+1,caster.x1-1,caster.y1-1,0.86);
+			add(cx,cy,1);
+		} else if(caster.shape==IsometricCasterShape::PitchedRoof) {
+			const double eave=std::max(0.0,1.0-4.0/std::max(1,raw_height));
+			rect(caster.x0,caster.y0,caster.x1,caster.y1,eave);
+			add(caster.x0,cy,1);add(caster.x1,cy,1);
+		} else if(caster.shape==IsometricCasterShape::Rock) {
+			add(cx,cy,1);
+		} else {
+			rect(caster.x0,caster.y0,caster.x1,caster.y1,1);
 		}
-		const size_t lower = n;
-		for (int i = static_cast<int>(points.size()) - 2; i >= 0; --i) {
-			const auto p = points[i];
-			while (n > lower && cross(hull[n - 2], hull[n - 1], p) <= 0) --n;
-			hull[n++] = p;
+		std::sort(points.begin(),points.begin()+count,[](Point a,Point b){return a.x<b.x||(a.x==b.x&&a.y<b.y);});
+		std::array<Point,32> hull{};
+		size_t n=0;
+		for(size_t i=0;i<count;++i) {
+			const auto p=points[i];
+			while(n>=2 && cross(hull[n-2],hull[n-1],p)<=0)--n;
+			hull[n++]=p;
+		}
+		const size_t lower=n;
+		for(int i=static_cast<int>(count)-2;i>=0;--i) {
+			const auto p=points[i];
+			while(n>lower && cross(hull[n-2],hull[n-1],p)<=0)--n;
+			hull[n++]=p;
 		}
 		if (n > 3) GfxFillPolygon(std::span<const Point>(hull.data(), n - 1), PALETTE_TO_TRANSPARENT, FillRectMode::Recolour);
 	}
