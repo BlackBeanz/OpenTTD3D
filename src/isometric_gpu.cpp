@@ -156,6 +156,9 @@ class MeshDevice {
 	std::array<float,4> shadow_bounds{},shadow_projection{};
 	UINT shadow_capacity=0;
 	bool shadow_active=false,shadow_tried=false;
+	std::vector<IsometricShadowVertex> shadow_source;
+	IsometricGpuLight shadow_light{};
+	uint64_t shadow_generation=0;
 	ComPtr<ID3D11PixelShader> ps;
 	ComPtr<ID3D11InputLayout> layout;
 	ComPtr<ID3D11RasterizerState> raster;
@@ -174,7 +177,7 @@ class MeshDevice {
 	 * reuse a batch when local geometry, lighting, clip and palette agree.
 	 * This is not a persistent world mesh or a direct presentation path. */
 	struct CachedBatch {
-		uint64_t hash=0;
+		uint64_t hash=0,shadow_id=0;
 		UINT w=0,h=0;
 		int phase=0;
 		std::array<uint32_t,256> colours{};
@@ -366,6 +369,10 @@ public:
 	{
 		shadow_active=false;
 		if(source.empty() || source.size()%3 || source.size()>300000 || light.sun<=.12f || !Init() || !InitShadow())return false;
+		static_assert(sizeof(IsometricShadowVertex)==12);
+		if(shadow_source.size()==source.size() && light.x==shadow_light.x && light.y==shadow_light.y && light.z==shadow_light.z && light.sun==shadow_light.sun &&
+			std::memcmp(source.data(),shadow_source.data(),source.size_bytes())==0) {shadow_active=true;return true;}
+		shadow_source.clear();
 		const float sx=light.x/std::max(.25f,light.z),sy=light.y/std::max(.25f,light.z);
 		float minx=source[0].x-sx*source[0].z,maxx=minx,miny=source[0].y-sy*source[0].z,maxy=miny;
 		float minz=source[0].z,maxz=minz;
@@ -399,6 +406,7 @@ public:
 		ctx->IASetInputLayout(shadow_layout.Get());ctx->IASetVertexBuffers(0,1,&buf,&stride,&offset);ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
 		ctx->VSSetShader(shadow_vs.Get(),nullptr,0);ctx->PSSetShader(nullptr,nullptr,0);
 		ctx->Draw(static_cast<UINT>(source.size()),0);ctx->OMSetRenderTargets(0,nullptr,nullptr);
+		shadow_source.assign(source.begin(),source.end());shadow_light=light;++shadow_generation;
 		shadow_active=true;
 		return true;
 	}
@@ -418,14 +426,18 @@ public:
 		if (w>8192 || h>8192 || !Init()) return false;
 		static const bool cache_disabled=std::getenv("OPENTTD_NO_GPU_CACHE")!=nullptr;
 		const size_t estimated=verts.size_bytes()+size_t(w)*h*sizeof(Colour)+sizeof(CachedBatch);
-		const bool cacheable=!cache_disabled && estimated<=CACHE_LIMIT/3 && !shadow_active;
+		const bool receives=shadow_active && std::any_of(verts.begin(),verts.end(),[](const auto &v){return v.receives_shadow>.5f && v.mode==2.f;});
+		const uint64_t shadow_id=receives?shadow_generation:0;
+		const bool cacheable=!cache_disabled && estimated<=CACHE_LIMIT/3;
 		std::array<uint32_t,256> used_colours{};
 		uint64_t hash=1469598103934665603ull;
 		if(cacheable) {
 			normalized.assign(verts.begin(),verts.end());
 			hash=HashWord(HashWord(HashWord(hash,w),h),static_cast<uint32_t>(phase));
+			hash=HashWord(HashWord(hash,static_cast<uint32_t>(shadow_id)),static_cast<uint32_t>(shadow_id>>32));
 			for(auto &v:normalized) {
 				v.x-=float(x0);v.y-=float(y0);
+				if(!receives || v.receives_shadow<.5f){v.wx=v.wy=v.wz=0;}
 				used_colours[static_cast<size_t>(v.palette)]=_cur_palette.palette[static_cast<size_t>(v.palette)].data;
 				const auto words=std::bit_cast<std::array<uint32_t,18>>(v);
 				for(uint32_t word:words)hash=HashWord(hash,word);
@@ -433,7 +445,7 @@ public:
 			for(uint32_t colour:used_colours)hash=HashWord(hash,colour);
 			for(size_t i=0;i<cache.size();++i) {
 				const auto &e=cache[i];
-				if(e.hash!=hash || e.w!=w || e.h!=h || e.phase!=phase || e.colours!=used_colours ||
+				if(e.hash!=hash || e.shadow_id!=shadow_id || e.w!=w || e.h!=h || e.phase!=phase || e.colours!=used_colours ||
 						e.verts.size()!=normalized.size() || std::memcmp(e.verts.data(),normalized.data(),verts.size_bytes())!=0)continue;
 				Composite(dpi,x0,y0,w,h,e.pixels.data(),size_t(w)*sizeof(Colour));
 				/* Move accessed entry to the newest end. */
@@ -484,7 +496,7 @@ public:
 				cache_bytes-=cache.front().Bytes();cache.erase(cache.begin());
 			}
 			CachedBatch entry{};
-			entry.hash=hash;entry.w=w;entry.h=h;entry.phase=phase;entry.colours=used_colours;entry.verts=normalized;
+			entry.hash=hash;entry.shadow_id=shadow_id;entry.w=w;entry.h=h;entry.phase=phase;entry.colours=used_colours;entry.verts=normalized;
 			entry.pixels.resize(size_t(w)*h);
 			for(UINT y=0;y<h;++y) std::memcpy(entry.pixels.data()+size_t(y)*w,
 				static_cast<const uint8_t *>(mapped.pData)+size_t(y)*mapped.RowPitch,size_t(w)*sizeof(Colour));
