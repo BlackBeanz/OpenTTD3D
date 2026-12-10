@@ -30,3 +30,12 @@ Remove-Item Env:OPENTTD_CLASSIC_GRAPHICS
 
 ## Next phases
 Introduce a depth-buffered GPU mesh pipeline (batch/chunk static geometry, dynamic vehicle meshes), then convert water, all terrain materials, roads, rails, stations, industry, bridges and moving vehicles. Preserve NewGRF fallback, native selection and GUI. Keep camera rotation fixed.
+
+
+## Phase 2 — lighting and shadows
+The visual clock begins at 08:00 when the native tick counter is zero. One full cycle is 2,220 simulation ticks (~60 seconds at normal speed), in 48 half-hour steps. It pauses with simulation and is reconstructed from the existing saved tick counter. Menu/editor use noon. This is deliberately a visual clock, not calendar time or a gameplay change.
+
+* Ambient RGB grading of the world (including legacy sprites) uses daylight, warm low sun and cool night. Labels, route overlays and window chrome render separately. 8bpp uses coarse palette darkening; animated palette pixels use scalar brightness to preserve animation where possible.
+* Converted houses and trees cast bounded, directional ground silhouettes. They are collected even when their models are outside the current dirty area. The shadow pass is skipped at farthest zoom and at night. Terrain height is sampled at silhouette vertices; this is not GPU shadow mapping or exact per-triangle terrain occlusion.
+* Optional environment variables (restart required): OPENTTD_STATIC_LIGHTING freezes noon, OPENTTD_NO_SHADOWS disables shadows, OPENTTD_CLASSIC_GRAPHICS disables all mesh/lighting changes.
+* Test: pause at dusk, save/load, pan across tile borders, terraform/remove trees, switch zoom and compare classic mode; inspect animated water and viewport labels. Build and runtime not verified yet.
