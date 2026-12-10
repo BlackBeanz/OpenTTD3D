@@ -274,12 +274,25 @@ void UpdateIsometricLighting()
 	}
 }
 
+static bool IsRoadSurface(IsometricSurface surface)
+{
+	return surface == IsometricSurface::RoadX || surface == IsometricSurface::RoadY ||
+		surface == IsometricSurface::UrbanRoadX || surface == IsometricSurface::UrbanRoadY ||
+		surface == IsometricSurface::BareRoadX || surface == IsometricSurface::BareRoadY;
+}
+
+static bool IsRailSurface(IsometricSurface surface)
+{
+	return surface == IsometricSurface::RailX || surface == IsometricSurface::RailY ||
+		surface == IsometricSurface::BareRailX || surface == IsometricSurface::BareRailY;
+}
+
 bool AddIsometricGround(const TileInfo *ti, uint8_t density)
 {
 	if (!IsometricMeshEnabled() || ti->tile == INVALID_TILE || _vd.foundation_part != FoundationPart::None) return false;
 	const auto type = GetTileType(ti->tile);
-	const bool road = density == static_cast<uint8_t>(IsometricSurface::RoadX) || density == static_cast<uint8_t>(IsometricSurface::RoadY);
-	const bool rail = density == static_cast<uint8_t>(IsometricSurface::RailX) || density == static_cast<uint8_t>(IsometricSurface::RailY);
+	const bool road = IsRoadSurface(static_cast<IsometricSurface>(density));
+	const bool rail = IsRailSurface(static_cast<IsometricSurface>(density));
 	if (road || rail) {
 		if (ti->tileh != SLOPE_FLAT || type != (road ? TileType::Road : TileType::Railway)) return false;
 	} else if (type != TileType::Clear && type != TileType::Trees) {
@@ -1822,14 +1835,18 @@ static void DrawIsometricGround(const TileSpriteToDraw &ground)
 		case IsometricSurface::Sand: base = 37; surface = MaterialSurface::Earth; break;
 		case IsometricSurface::Snow: base = 13; surface = MaterialSurface::Snow; break;
 		case IsometricSurface::Field: base = 56; surface = MaterialSurface::Field; break;
+		case IsometricSurface::UrbanRoadX: case IsometricSurface::UrbanRoadY: base = 10; surface = MaterialSurface::Stone; break;
+		case IsometricSurface::BareRoadX: case IsometricSurface::BareRoadY:
+		case IsometricSurface::BareRailX: case IsometricSurface::BareRailY: base = 35; surface = MaterialSurface::Earth; break;
 		default: break;
 	}
 	if (a.z == b.z && b.z == c.z && c.z == d.z) {
 		DrawMeshFace(std::array{a, b, c, d}, base, surface);
-		const bool road = type == IsometricSurface::RoadX || type == IsometricSurface::RoadY;
-		const bool rail = type == IsometricSurface::RailX || type == IsometricSurface::RailY;
+		const bool road = IsRoadSurface(type);
+		const bool rail = IsRailSurface(type);
 		if (!road && !rail) return;
-		const bool along_x = type == IsometricSurface::RoadX || type == IsometricSurface::RailX;
+		const bool along_x = type == IsometricSurface::RoadX || type == IsometricSurface::RailX ||
+			type == IsometricSurface::UrbanRoadX || type == IsometricSurface::BareRoadX || type == IsometricSurface::BareRailX;
 		/* Flat surface decals share the tile plane: no visible seams at edges. */
 		auto strip = [&](int u0, int v0, int u1, int v1, uint8_t col, MaterialSurface mat = MaterialSurface::Solid) {
 			auto vertex = [&](int u, int v) -> MeshVertex { return {x + (along_x ? u : v), y + (along_x ? v : u), a.z}; };
@@ -1916,10 +1933,17 @@ static void DrawIsometricModel(const ParentSpriteToDraw &ps, const IsometricMode
 		return;
 	}
 	if (model.kind == IsometricAssetKind::Industry) {
-		const int roof = std::max(z0 + 1, z1 - 2);
-		DrawMeshBox(x0,y0,z0,x1,y1,roof,73,75,76,MaterialSurface::Brick,MaterialSurface::Metal);
+		const bool chimney = model.material % 3 == 0 && z1 - z0 >= 8 && x1 - x0 >= 6 && y1 - y0 >= 6;
+		const int roof = std::max(z0 + 1, z1 - (chimney ? 4 : 2));
+		const bool masonry = model.material % 2 == 0;
+		const uint8_t wall = masonry ? 75 : 8;
+		DrawMeshBox(x0,y0,z0,x1,y1,roof,wall-1,wall,wall+1,masonry ? MaterialSurface::Brick : MaterialSurface::Metal,MaterialSurface::Metal);
 		windows(z0+2,std::min(z0+5,roof),18,4);
-		if (roof < z1) DrawMeshBox(x0,y0,roof,x1,y1,z1,5,6,8,MaterialSurface::Metal,MaterialSurface::Metal);
+		if (chimney) {
+			DrawMeshBox(x0+1,y0+1,roof,x0+3,y0+3,z1,73,75,3,MaterialSurface::Brick);
+		} else if (roof < z1) {
+			DrawMeshBox(x0,y0,roof,x1,y1,z1,5,6,8,MaterialSurface::Metal,MaterialSurface::Metal);
+		}
 		return;
 	}
 
