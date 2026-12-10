@@ -2486,13 +2486,15 @@ static void DrawTile_Rail(TileInfo *ti)
 		/* The reservation display defaults to enabled. It must tint the
 		 * actual reserved tracks, not disable geometry for the entire map. */
 		const RailType railtype=GetRailType(ti->tile);
-		const bool simple_rail=ti->tileh==SLOPE_FLAT &&
-			(railtype==RAILTYPE_RAIL || railtype==RAILTYPE_ELECTRIC) &&
-			!rti->UsesOverlay() && GetRailGroundType(ti->tile)<=RailGroundType::FenceHoriz2 && rails.Any();
-		const bool bare=GetRailGroundType(ti->tile)==RailGroundType::Barren;
+		const bool simple_rail=IsometricPlanarSurface(ti) && GetRailFoundation(ti->tileh,rails)==Foundation::None &&
+			(railtype==RAILTYPE_RAIL || railtype==RAILTYPE_ELECTRIC || railtype==RAILTYPE_MONO || railtype==RAILTYPE_MAGLEV) &&
+			!rti->UsesOverlay() && GetRailGroundType(ti->tile)<=RailGroundType::SnowOrDesert && rails.Any();
+		const auto ground=GetRailGroundType(ti->tile);
+		const uint8_t background=ground==RailGroundType::Barren?1:ground==RailGroundType::SnowOrDesert?(_settings_game.game_creation.landscape==LandscapeType::Tropic?4:3):0;
+		const uint8_t style=railtype==RAILTYPE_MONO?1:railtype==RAILTYPE_MAGLEV?2:0;
 		const TrackBits reserved=_game_mode!=GameMode::Menu && _settings_client.gui.show_track_reservation ?
 			GetRailReservationTrackBits(ti->tile) & rails : TrackBits{};
-		if(!simple_rail || !AddIsometricNetwork(ti,IsometricSurface::RailNetwork,rails.base(),bare?1:0,reserved.base()))DrawTrackBits(ti,rails);
+		if(!simple_rail || !AddIsometricNetwork(ti,IsometricSurface::RailNetwork,rails.base(),background,reserved.base(),style))DrawTrackBits(ti,rails);
 
 		if (_display_opt.Test(DisplayOption::FullDetail)) DrawTrackDetails(ti, rti, pal);
 
