@@ -302,6 +302,12 @@ static IsometricLighting GetIsometricLighting()
 	};
 }
 
+static bool IsometricNightLightsEnabled()
+{
+	static const bool disabled=std::getenv("OPENTTD_NO_NIGHT_LIGHTS")!=nullptr;
+	return !disabled && GetIsometricLighting().sunlight<0.12;
+}
+
 static bool IsometricShadowsEnabled(ZoomLevel zoom)
 {
 	static const bool disabled = std::getenv("OPENTTD_NO_SHADOWS") != nullptr;
@@ -2421,6 +2427,16 @@ static void DrawIsometricModel(const ParentSpriteToDraw &ps, const IsometricMode
 	const int z0 = ps.zmin, z1 = ps.zmax + 1;
 	const int x = (x0 + x1) / 2, y = (y0 + y1) / 2;
 	const bool detail=IsometricDetailedModels();
+	if(model.kind==IsometricAssetKind::StreetLamp) {
+		const int head=std::max(z0+1,z1-2);
+		DrawMeshBox(x0,y0,z0,x0+1,y0+1,head,6,7,9,MaterialSurface::Metal);
+		DrawMeshBox(x0,y0,head,x1,y1,z1,5,7,10,MaterialSurface::Metal);
+		if(IsometricNightLightsEnabled()) {
+			DrawMeshFace(std::array{MeshVertex{x1,y0,head},MeshVertex{x1,y1,head},MeshVertex{x1,y1,z1-1},MeshVertex{x1,y0,z1-1}},47,MaterialSurface::Solid);
+			DrawMeshFace(std::array{MeshVertex{x0,y1,head},MeshVertex{x1,y1,head},MeshVertex{x1,y1,z1-1},MeshVertex{x0,y1,z1-1}},47,MaterialSurface::Solid);
+		}
+		return;
+	}
 	if(model.kind==IsometricAssetKind::TerrainRock || model.kind==IsometricAssetKind::TerrainGrass) {
 		const bool rock=model.kind==IsometricAssetKind::TerrainRock;
 		DrawMeshBevel(x0,y0,z0,x1,y1,z1,rock?8:88,rock?MaterialSurface::Stone:MaterialSurface::Grass);
@@ -2464,11 +2480,16 @@ static void DrawIsometricModel(const ParentSpriteToDraw &ps, const IsometricMode
 	auto windows = [&](int bottom, int top, uint8_t glass, int spacing) {
 		if (_cur_dpi->zoom > ZoomLevel::Normal || top <= bottom) return;
 		const int width=detail?2:1;
+		const bool night=IsometricNightLightsEnabled() && (model.kind==IsometricAssetKind::House || model.kind==IsometricAssetKind::Industry);
+		auto lit=[&](int u) {
+			const uint32_t seed=static_cast<uint32_t>(x0)*73856093u ^ static_cast<uint32_t>(y0)*19349663u ^ static_cast<uint32_t>(u+bottom)*83492791u;
+			return night && ((seed^(seed>>13))%5u)<3u;
+		};
 		for (int u = y0 + 1; u + width < y1; u += spacing) {
-			DrawMeshFace(std::array{MeshVertex{x1,u,bottom}, MeshVertex{x1,u+width,bottom}, MeshVertex{x1,u+width,top}, MeshVertex{x1,u,top}}, glass, MaterialSurface::Glass);
+			DrawMeshFace(std::array{MeshVertex{x1,u,bottom}, MeshVertex{x1,u+width,bottom}, MeshVertex{x1,u+width,top}, MeshVertex{x1,u,top}}, lit(u)?47:glass, lit(u)?MaterialSurface::Solid:MaterialSurface::Glass);
 		}
 		for (int u = x0 + 1; u + width < x1; u += spacing) {
-			DrawMeshFace(std::array{MeshVertex{u,y1,bottom}, MeshVertex{u+width,y1,bottom}, MeshVertex{u+width,y1,top}, MeshVertex{u,y1,top}}, glass, MaterialSurface::Glass);
+			DrawMeshFace(std::array{MeshVertex{u,y1,bottom}, MeshVertex{u+width,y1,bottom}, MeshVertex{u+width,y1,top}, MeshVertex{u,y1,top}}, lit(u+11)?47:glass, lit(u+11)?MaterialSurface::Solid:MaterialSurface::Glass);
 		}
 	};
 	if (model.kind == IsometricAssetKind::DepotWall || model.kind == IsometricAssetKind::DepotRoof) {
@@ -2571,7 +2592,73 @@ static void DrawIsometricModel(const ParentSpriteToDraw &ps, const IsometricMode
 		return;
 	}
 	if (model.kind == IsometricAssetKind::Industry) {
-		const bool chimney = model.material % 3 == 0 && z1 - z0 >= 8 && x1 - x0 >= 6 && y1 - y0 >= 6;
+		const auto form=static_cast<IsometricIndustryForm>(model.direction);
+		const int w=x1-x0,d=y1-y0,h=z1-z0;
+		/* Distinct silhouettes are selected by the native industry type,
+		 * with every component contained in the original sorting bounds. */
+		if(detail && w>=6 && d>=6 && h>=5) {
+			const int base=z0+1;
+			auto box=[&](int a,int b,int c,int e,int f,int g,uint8_t col,MaterialSurface m) {
+				if(e>a && f>b && g>c)DrawMeshBox(a,b,c,e,f,g,col-1,col,col+1,m,m);
+			};
+			auto tank=[&](int a,int b,int e,int f,int low,int high,uint8_t col) {
+				if(e<=a || f<=b || high<=low)return;
+				const auto bottom=MeshRing(a,b,e,f,low);
+				const auto top=MeshRing(a,b,e,f,high);
+				DrawMeshRingSides(bottom,top,col,MaterialSurface::Metal);
+				DrawMeshRingTop(top,{(a+e)/2,(b+f)/2,high},col+1,MaterialSurface::Metal);
+			};
+			switch(form) {
+				case IsometricIndustryForm::Refinery:
+				case IsometricIndustryForm::Water: {
+					box(x0,y0,z0,x1,y1,base,8,MaterialSurface::Concrete);
+					if(form==IsometricIndustryForm::Water && h>=9) {
+						box(x-1,y-1,base,x+1,y+1,z1-3,8,MaterialSurface::Concrete);
+						tank(x0+1,y0+1,x1-1,y1-1,z1-3,z1,11);
+					} else if(w>=10) {
+						tank(x0+1,y0+1,x-1,y1-1,base,z1,10);
+						tank(x+1,y0+1,x1-1,y1-1,base,z1-1,9);
+					} else tank(x0+1,y0+1,x1-1,y1-1,base,z1,10);
+					return;
+				}
+				case IsometricIndustryForm::Mine: {
+					const int roof=z0+std::max(2,h/3);
+					box(x0,y0,z0,x1,y1,roof,8,MaterialSurface::Stone);
+					box(x0+1,y0+1,roof,x1-1,y1-1,z1,7,MaterialSurface::Metal);
+					/* Dark portal cutout appearance on the front of the headhouse. */
+					DrawMeshFace(std::array{MeshVertex{x-1,y1-1,roof},MeshVertex{x+1,y1-1,roof},MeshVertex{x+1,y1-1,z1-1},MeshVertex{x-1,y1-1,z1-1}},2,MaterialSurface::Solid);
+					return;
+				}
+				case IsometricIndustryForm::Power: {
+					const int roof=z0+std::max(2,h/2);
+					box(x0,y0,z0,x1,y1,roof,75,MaterialSurface::Brick);
+					tank(x0+1,y0+1,x0+3,y0+3,roof,z1,73);
+					if(w>=8)tank(x1-3,y0+1,x1-1,y0+3,roof,z1-1,73);
+					box(x,y,roof,x1-1,y1-1,std::min(z1,roof+2),8,MaterialSurface::Metal);
+					windows(z0+1,std::min(z0+3,roof),18,4);
+					return;
+				}
+				case IsometricIndustryForm::Timber:
+				case IsometricIndustryForm::Farm: {
+					const int roof=z1-2;
+					box(x0,y0,z0,x1,y1,roof,form==IsometricIndustryForm::Timber?35:75,form==IsometricIndustryForm::Timber?MaterialSurface::Wood:MaterialSurface::Brick);
+					DrawMeshFace(std::array{MeshVertex{x0,y0,roof},MeshVertex{x1,y0,roof},MeshVertex{x1,y,z1},MeshVertex{x0,y,z1}},74,MaterialSurface::Roof);
+					DrawMeshFace(std::array{MeshVertex{x0,y,z1},MeshVertex{x1,y,z1},MeshVertex{x1,y1,roof},MeshVertex{x0,y1,roof}},75,MaterialSurface::Roof);
+					DrawMeshFace(std::array{MeshVertex{x1,y0,roof},MeshVertex{x1,y1,roof},MeshVertex{x1,y,z1}},35,MaterialSurface::Wood);
+					windows(z0+1,std::min(z0+3,roof),18,4);
+					return;
+				}
+				case IsometricIndustryForm::Civic: {
+					const int cornice=z1-1;
+					box(x0,y0,z0,x1,y1,cornice,36,MaterialSurface::Stone);
+					box(x0,y0,cornice,x1,y1,z1,10,MaterialSurface::Concrete);
+					for(int floor=z0+2;floor+2<cornice;floor+=4)windows(floor,floor+2,19,3);
+					return;
+				}
+				default:break;
+			}
+		}
+		const bool chimney = form!=IsometricIndustryForm::Factory && model.material % 3 == 0 && z1 - z0 >= 8 && x1 - x0 >= 6 && y1 - y0 >= 6;
 		const int roof = std::max(z0 + 1, z1 - (chimney ? 4 : 2));
 		const bool masonry = model.material % 2 == 0;
 		const uint8_t wall = masonry ? 75 : 8;
@@ -2584,7 +2671,7 @@ static void DrawIsometricModel(const ParentSpriteToDraw &ps, const IsometricMode
 			} else DrawMeshBox(x0+1,y0+1,roof,x0+3,y0+3,z1,73,75,3,MaterialSurface::Brick);
 		} else if (roof < z1) {
 			if(detail && x1-x0>=6 && y1-y0>=6) {
-				if(model.material%3==1) {
+				if(form==IsometricIndustryForm::Factory || model.material%3==1) {
 					/* Three sawtooth roof bays, each with an illuminated-facing clerestory. */
 					for(int u=x0;u<x1;u+=4) {
 						const int end=std::min(x1,u+4);
