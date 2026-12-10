@@ -2087,6 +2087,68 @@ static bool IsometricGpuEnabled()
 #endif
 }
 
+/* Closed proxy meshes are used because native sprites and the visible-face
+ * mesh generator cannot yet supply complete world-space caster geometry. */
+static void PrepareViewportShadowMap()
+{
+	static const bool disabled=std::getenv("OPENTTD_NO_GPU_SHADOWS")!=nullptr;
+	static std::vector<IsometricShadowVertex> vertices;
+	vertices.clear();
+	const int phase=IsometricLightPhase();
+	const double angle=(phase-12)*6.283185307179586/VISUAL_PHASES;
+	const IsometricGpuLight light{float(IsometricSunX(angle)),float(ISOMETRIC_SUN_Y),float(std::max(0.12,std::sin(angle))),float(std::sin(angle))};
+	if(!disabled && IsometricGpuEnabled() && IsometricShadowsEnabled(_cur_dpi->zoom) && light.sun>.12f) {
+		using V=IsometricShadowVertex;
+		auto tri=[&](V a,V b,V c){vertices.insert(vertices.end(),{a,b,c});};
+		auto quad=[&](V a,V b,V c,V d){tri(a,b,c);tri(a,c,d);};
+		auto ring=[&](float x0,float y0,float x1,float y1,float z)->std::array<V,4>{
+			return {{{x0,y0,z},{x1,y0,z},{x1,y1,z},{x0,y1,z}}};
+		};
+		auto sides=[&](const std::array<V,4> &a,const std::array<V,4> &b){
+			for(size_t k=0;k<4;++k)quad(a[k],a[(k+1)%4],b[(k+1)%4],b[k]);
+		};
+		auto cap=[&](const std::array<V,4> &a){quad(a[0],a[1],a[2],a[3]);};
+		for(const auto &s:_vd.isometric_casters) {
+			if(vertices.size()>299900){vertices.clear();break;}
+			const float x0=float(s.x0),y0=float(s.y0),x1=float(s.x1),y1=float(s.y1),z0=float(s.z0);
+			const float z1=float(s.z1+(s.shape==IsometricCasterShape::Rock?0:IsometricExtraHeight(s.z1,s.z0)));
+			const float cx=(x0+x1)*.5f,cy=(y0+y1)*.5f,h=z1-z0;
+			if(h<=0)continue;
+			const auto bottom=ring(x0,y0,x1,y1,z0);
+			if(s.shape==IsometricCasterShape::Conifer || s.shape==IsometricCasterShape::Broadleaf) {
+				const float crown=z0+h*.34f;
+				const auto trunk=ring(cx-1,cy-1,cx+1,cy+1,z0);
+				sides(trunk,ring(cx-1,cy-1,cx+1,cy+1,crown));
+				const auto low=ring(x0,y0,x1,y1,crown);
+				if(s.shape==IsometricCasterShape::Conifer){
+					for(size_t k=0;k<4;++k)tri(low[k],low[(k+1)%4],{cx,cy,z1});
+					cap(low);
+				}else{
+					const auto mid=ring(x0,y0,x1,y1,z0+h*.66f);
+					const auto top=ring(x0+1,y0+1,x1-1,y1-1,z0+h*.88f);
+					sides(low,mid);sides(mid,top);
+					for(size_t k=0;k<4;++k)tri(top[k],top[(k+1)%4],{cx,cy,z1});
+					cap(low);
+				}
+			}else if(s.shape==IsometricCasterShape::PitchedRoof){
+				const auto eaves=ring(x0,y0,x1,y1,std::max(z0,z1-6));
+				sides(bottom,eaves);
+				const V a{x0,cy,z1},b{x1,cy,z1};
+				quad(eaves[0],eaves[1],b,a);quad(eaves[2],eaves[3],a,b);
+				tri(eaves[1],eaves[2],b);tri(eaves[3],eaves[0],a);
+			}else if(s.shape==IsometricCasterShape::Rock){
+				const auto top=ring(x0+.5f,y0+.5f,x1-.5f,y1-.5f,z1);
+				sides(bottom,top);cap(top);
+			}else{
+				const auto top=ring(x0,y0,x1,y1,z1);
+				sides(bottom,top);cap(top);
+			}
+		}
+	}
+	/* Empty input explicitly resets a previous viewport's shadow state. */
+	PrepareIsometricGpuShadows(vertices,light);
+}
+
 static void FlushIsometricGpu()
 {
 	if (_pending_mesh_faces.empty()) return;
@@ -2150,7 +2212,8 @@ static void FlushIsometricGpu()
 				const float depth=float(1.0-(double(face.group-first)+local)/range);
 				vertices.push_back({float(UnScaleByZoom(xy.x,zoom)-dp.left),float(UnScaleByZoom(xy.y,zoom)-dp.top),u,v,
 					float(n.x),float(n.y),float(n.z),float(t.x),float(t.y),float(t.z),
-					float(face.colour),float(static_cast<uint8_t>(face.surface)),mode,depth});
+					float(face.colour),float(static_cast<uint8_t>(face.surface)),mode,depth,
+					float(p.x),float(p.y),float(p.z),face.model?1.f:0.f});
 			};
 			push(0);push(1);push(2);
 			if (face.count==4) { push(0);push(2);push(3); }
@@ -3139,6 +3202,7 @@ void ViewportDoDraw(const Viewport &vp, int left, int top, int right, int bottom
 
 	ViewportAddLandscape();
 	ViewportAddVehicles(&_vd.dpi);
+	PrepareViewportShadowMap();
 
 	ViewportAddKdtreeSigns(&_vd.dpi);
 
