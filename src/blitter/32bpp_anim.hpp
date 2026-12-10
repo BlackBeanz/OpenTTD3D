@@ -54,6 +54,7 @@ public:
 	void DrawColourMappingRect(void *dst, int width, int height, PaletteID pal) override;
 	void ApplyViewportLighting(void *dst, int width, int height, uint8_t red, uint8_t green, uint8_t blue) override;
 	void DrawMaterialSpan(void *dst, int width, Colour colour, PixelColour fallback) override;
+	void CopyMaterialSpan(void *dst, const Colour *src, int width) override;
 	void SetPixel(void *video, int x, int y, PixelColour colour) override;
 	void DrawLine(void *video, int x, int y, int x2, int y2, int screen_width, int screen_height, PixelColour colour, int width, int dash) override;
 	void DrawRect(void *video, int width, int height, PixelColour colour) override;
