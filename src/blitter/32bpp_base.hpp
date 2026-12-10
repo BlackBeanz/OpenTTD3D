@@ -20,6 +20,7 @@ public:
 	uint8_t GetScreenDepth() override { return 32; }
 	void ApplyViewportLighting(void *dst, int width, int height, uint8_t red, uint8_t green, uint8_t blue) override;
 	void DrawMaterialSpan(void *dst, int width, Colour colour, PixelColour fallback) override;
+	void CopyMaterialSpan(void *dst, const Colour *src, int width) override;
 
 	static inline Colour TintViewportColour(Colour c, uint8_t red, uint8_t green, uint8_t blue)
 	{
