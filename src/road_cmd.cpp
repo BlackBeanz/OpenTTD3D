@@ -1647,16 +1647,12 @@ static void DrawRoadBits(TileInfo *ti)
 
 	/* Keep junctions, roadworks, overlays and custom/tram networks native. */
 	const bool simple_road = ti->tileh == SLOPE_FLAT && road_rt == ROADTYPE_ROAD && road_rti != nullptr &&
-		!road_rti->UsesOverlay() && tram.None() && (road == ROAD_X || road == ROAD_Y) &&
+		!road_rti->UsesOverlay() && tram.None() && road.Any() &&
 		!HasRoadWorks(ti->tile) && !IsOnSnowOrDesert(ti->tile);
 	const Roadside ground_side = GetRoadside(ti->tile);
-	IsometricSurface ground_surface = road == ROAD_X ? IsometricSurface::RoadX : IsometricSurface::RoadY;
-	if (ground_side == Roadside::Barren) {
-		ground_surface = road == ROAD_X ? IsometricSurface::BareRoadX : IsometricSurface::BareRoadY;
-	} else if (ground_side == Roadside::Paved || ground_side == Roadside::Trees || ground_side == Roadside::StreetLights) {
-		ground_surface = road == ROAD_X ? IsometricSurface::UrbanRoadX : IsometricSurface::UrbanRoadY;
-	}
-	if (!simple_road || !AddIsometricSurface(ti, ground_surface)) {
+	const uint8_t background = ground_side == Roadside::Barren ? 1 :
+		(ground_side == Roadside::Paved || ground_side == Roadside::Trees || ground_side == Roadside::StreetLights) ? 2 : 0;
+	if (!simple_road || !AddIsometricNetwork(ti, IsometricSurface::RoadNetwork, road.base(), background)) {
 		DrawRoadGroundSprites(ti, road, tram, road_rti, tram_rti, GetRoadside(ti->tile), IsOnSnowOrDesert(ti->tile));
 	}
 
