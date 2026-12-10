@@ -12,6 +12,7 @@ struct IsometricGpuVertex {
 	float x,y,u,v;
 	float nx,ny,nz,tx,ty,tz;
 	float palette,material,mode;
+	float depth; ///< Painter group plus local camera depth, 0 is nearest.
 };
 struct IsometricGpuLight { float x,y,z,sun; };
 
