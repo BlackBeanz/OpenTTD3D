@@ -1482,7 +1482,7 @@ static void ViewportAddLandscape()
 	assert(_vd.dpi.top <= _vd.dpi.top + _vd.dpi.height);
 	assert(_vd.dpi.left <= _vd.dpi.left + _vd.dpi.width);
 
-	const int shadow_pad = IsometricShadowsEnabled(_vd.dpi.zoom) ? SHADOW_PADDING : 0;
+	const int shadow_pad = IsometricShadowsEnabled(_vd.dpi.zoom) || (IsometricMeshEnabled() && IsometricNightLightsEnabled()) ? SHADOW_PADDING : 0;
 	Point upper_left = InverseRemapCoords(_vd.dpi.left - shadow_pad, _vd.dpi.top - shadow_pad);
 	Point upper_right = InverseRemapCoords(_vd.dpi.left + _vd.dpi.width + shadow_pad, _vd.dpi.top - shadow_pad);
 
@@ -2394,9 +2394,18 @@ static void DrawIsometricGround(const TileSpriteToDraw &ground)
 		const int shade = flat_shading ? (nx + ny > 0 ? 1 : nx + ny < 0 ? -1 : 0) : 0;
 		DrawMeshFace(std::array{p, q, r}, static_cast<uint8_t>(base + shade), surface);
 	};
-	/* Where neither diagonal reproduces native centre height, use a centre
-	 * vertex instead. Tile borders always keep the exact shared corner heights. */
-	if (std::min(std::abs(a.z+c.z-centre*2),std::abs(b.z+d.z-centre*2))>1) {
+	/* At close zoom split non-planar terrain into eight facets around the
+	 * authoritative centre. Shared edge midpoints are interpolated from the
+	 * same corner heights on both tiles, without changing native heights. */
+	const bool complex=std::min(std::abs(a.z+c.z-centre*2),std::abs(b.z+d.z-centre*2))>1;
+	if(complex && IsometricDetailedModels()) {
+		auto halfway=[](MeshVertex p,MeshVertex q)->MeshVertex {
+			return {(p.x+q.x)/2,(p.y+q.y)/2,(p.z+q.z)/2};
+		};
+		const std::array<MeshVertex,8> perimeter{a,halfway(a,b),b,halfway(b,c),c,halfway(c,d),d,halfway(d,a)};
+		const MeshVertex mid{x+size/2,y+size/2,centre};
+		for(size_t i=0;i<perimeter.size();++i)face(perimeter[i],perimeter[(i+1)%perimeter.size()],mid);
+	} else if (complex) {
 		const MeshVertex mid{x+size/2,y+size/2,centre};
 		face(a,b,mid);face(b,c,mid);face(c,d,mid);face(d,a,mid);
 	} else if (std::abs(a.z + c.z - centre * 2) <= std::abs(b.z + d.z - centre * 2)) {
@@ -3436,7 +3445,7 @@ void ConstrainAllViewportsZoom()
 void MarkTileDirtyByTile(TileIndex tile, int bridge_level_offset, int tile_height_override)
 {
 	Point pt = RemapCoords(TileX(tile) * TILE_SIZE, TileY(tile) * TILE_SIZE, tile_height_override * TILE_HEIGHT);
-	const int pad = IsometricShadowsEnabled(ZoomLevel::Normal) ? SHADOW_PADDING : 0;
+	const int pad = IsometricShadowsEnabled(ZoomLevel::Normal) || (IsometricMeshEnabled() && IsometricNightLightsEnabled()) ? SHADOW_PADDING : 0;
 	MarkAllViewportsDirty(
 			pt.x - MAX_TILE_EXTENT_LEFT - pad,
 			pt.y - MAX_TILE_EXTENT_TOP - IsometricDepthPadding() - ZOOM_BASE * TILE_HEIGHT * bridge_level_offset - pad,
