@@ -3363,9 +3363,12 @@ static void DrawTile_Station(TileInfo *ti)
 	/* Original flat platform layouts: geometry preserves the track corridor.
 	 * Custom, covered and special layouts still use their authored sprites. */
 	const bool mesh_platform = IsRailStation(ti->tile) && gfx < 2 && statspec == nullptr && !IsCustomStationSpecIndex(ti->tile) &&
-		ti->tileh == SLOPE_FLAT && GetRailType(ti->tile) == RAILTYPE_RAIL && rti != nullptr && !rti->UsesOverlay() &&
-		!_settings_client.gui.show_track_reservation && !IsTransparencySet(TransparencyOption::Buildings);
-	if (mesh_platform && AddIsometricNetwork(ti, IsometricSurface::StationTrack, GetRailStationAxis(ti->tile) == Axis::X ? 1 : 2, 2)) {
+		ti->tileh == SLOPE_FLAT && (GetRailType(ti->tile) == RAILTYPE_RAIL || GetRailType(ti->tile) == RAILTYPE_ELECTRIC) &&
+		rti != nullptr && !rti->UsesOverlay() && !IsTransparencySet(TransparencyOption::Buildings);
+	const uint8_t mesh_track=mesh_platform ? (GetRailStationAxis(ti->tile)==Axis::X?1:2) : 0;
+	const uint8_t mesh_reserved=mesh_platform && _game_mode!=GameMode::Menu && _settings_client.gui.show_track_reservation &&
+		HasStationReservation(ti->tile) ? mesh_track : 0;
+	if (mesh_platform && AddIsometricNetwork(ti,IsometricSurface::StationTrack,mesh_track,2,mesh_reserved)) {
 		if (!IsInvisibilitySet(TransparencyOption::Buildings)) {
 			const bool axis_x = GetRailStationAxis(ti->tile) == Axis::X;
 			if (axis_x) {
@@ -3376,6 +3379,7 @@ static void DrawTile_Station(TileInfo *ti)
 				AddIsometricAsset(ti->x,ti->y,ti->z,{{12,0,0},{4,16,2},{}},IsometricAssetKind::Platform);
 			}
 		}
+		if(HasRailCatenaryDrawn(GetRailType(ti->tile)))DrawRailCatenary(ti);
 		DrawBridgeMiddle(ti,GetStationBlockedPillars(bridgeable_info,GetStationGfx(ti->tile)));
 		return;
 	}
