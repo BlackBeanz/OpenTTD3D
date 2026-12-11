@@ -2784,7 +2784,7 @@ static void DrawIsometricModel(const ParentSpriteToDraw &ps, const IsometricMode
 		return;
 	}
 	if (model.kind == IsometricAssetKind::Train || model.kind == IsometricAssetKind::RoadVehicle ||
-			model.kind == IsometricAssetKind::Ship || model.kind == IsometricAssetKind::Aircraft ||
+			model.kind == IsometricAssetKind::Ship || model.kind == IsometricAssetKind::Aircraft || model.kind==IsometricAssetKind::Helicopter ||
 			model.kind == IsometricAssetKind::SteamLocomotive || model.kind == IsometricAssetKind::PassengerCoach ||
 			model.kind == IsometricAssetKind::FreightWagon || model.kind == IsometricAssetKind::Bus) {
 		if (model.direction < 8) {
@@ -2854,7 +2854,13 @@ static void DrawIsometricModel(const ParentSpriteToDraw &ps, const IsometricMode
 					end_panel(length*.96,width*.45,z0,deck,IsometricNightLightsEnabled()?47:12);
 				return;
 			}
-			if (model.kind == IsometricAssetKind::Aircraft) {
+			if(model.kind==IsometricAssetKind::Helicopter) {
+				prism(-length*.35,length*.95,width*.66,z0,z1-1,model.material,MaterialSurface::PaintedMetal);
+				prism(-length,-length*.25,width*.18,deck,z1-1,model.material,MaterialSurface::PaintedMetal);
+				prism(length*.40,length*.90,width*.60,z1-1,z1,19,MaterialSurface::Glass);
+				prism(-length*.20,length*.20,width*.24,z1-1,z1,8,MaterialSurface::Metal);
+				/* Native animated rotor vehicle is drawn separately. */
+			} else if (model.kind == IsometricAssetKind::Aircraft) {
 				prism(-length*0.25,length*0.25,length*0.90,z0,deck,12,MaterialSurface::PaintedMetal);
 				if(detail)prism(-length*.95,-length*.62,length*.48,z0,deck,11,MaterialSurface::PaintedMetal);
 				prism(-length,length,width*0.45,z0,z1,model.material,MaterialSurface::PaintedMetal);
