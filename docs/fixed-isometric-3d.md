@@ -398,3 +398,33 @@ updated lang directory is beside the executable. Test live toggles,
 reserved/unreserved conventional tracks, electric rail, planar slopes,
 monorail and maglev, snow/desert, native foundation fallback and the
 classic renderer. Compare GPU stats using the same scene and zoom.
+
+
+## Phase 11 — transport structures and asset coverage
+
+Standard flat conventional/electric crossings now use shared asphalt and
+flush mesh rails, native reservation tint, state-driven warning posts and
+red/white arms while barred. Custom, tram and foundation crossings retain
+sprites; native electric catenary and pillar restrictions are preserved.
+
+Original station layouts 0–7 and four built-in rail types are eligible.
+Buildings, platform columns and pitched opaque metal canopies are
+independently sorted and leave the central track corridor clear. Original
+bay/drive-through bus and truck stops use native per-part bounds; flat
+dock piers have wood decks and posts; original SE airport hangars use
+native side-wall bounds and a separately sorted roof. These structures
+retain existing ground sprites. Custom and transparent layouts fall back.
+
+Standard NE/NW tunnel portals without catenary, custom overlays or snow
+receive a mesh foreground cap in the existing roof bounds. The recessed
+entrance sprite and helper sorting boxes remain, as do other orientations.
+This is partial tunnel conversion, not full volumetric portal geometry.
+Original helicopters gain oriented body geometry; rotor and shadow
+vehicles retain native sprites and animation.
+
+No simulation or save fields changed. Existing graphics toggles apply.
+61 source consistency and independent footprint/clearance assertions
+passed; native Windows compilation and visual tests are outstanding.
+Check crossing states, all eight station layouts, road stops, docks,
+hangar traffic, tunnel approaches and rotor alignment. Persistent terrain
+chunks and direct GPU presentation remain Phase 12 goals.
