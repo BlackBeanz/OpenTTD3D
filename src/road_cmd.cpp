@@ -1766,11 +1766,17 @@ static void DrawTile_Road(TileInfo *ti)
 			if(standard && AddIsometricNetwork(ti,IsometricSurface::Crossing,track,background,reserved)) {
 				const bool barred=IsCrossingBarred(ti->tile);
 				if(!IsInvisibilitySet(TransparencyOption::Catenary) && !IsTransparencySet(TransparencyOption::Catenary)) {
-					const uint8_t colour=barred?164:86;
+					const uint8_t colour=barred?164:4;
 					const SpriteBounds first=axis==Axis::X?SpriteBounds{{1,2,0},{1,1,6},{}}:SpriteBounds{{2,1,0},{1,1,6},{}};
 					const SpriteBounds second=axis==Axis::X?SpriteBounds{{14,13,0},{1,1,6},{}}:SpriteBounds{{13,14,0},{1,1,6},{}};
 					AddIsometricAsset(ti->x,ti->y,ti->z,first,IsometricAssetKind::CrossingGate,colour);
 					AddIsometricAsset(ti->x,ti->y,ti->z,second,IsometricAssetKind::CrossingGate,colour);
+					if(barred) {
+						const SpriteBounds arm1=axis==Axis::X?SpriteBounds{{2,2,4},{12,1,1},{}}:SpriteBounds{{2,2,4},{1,12,1},{}};
+						const SpriteBounds arm2=axis==Axis::X?SpriteBounds{{2,13,4},{12,1,1},{}}:SpriteBounds{{13,2,4},{1,12,1},{}};
+						AddIsometricAsset(ti->x,ti->y,ti->z,arm1,IsometricAssetKind::CrossingGate,164,1);
+						AddIsometricAsset(ti->x,ti->y,ti->z,arm2,IsometricAssetKind::CrossingGate,164,1);
+					}
 				}
 				if(HasRailCatenaryDrawn(railtype))DrawRailCatenary(ti);
 				blocked_pillars={BridgePillarFlag::EdgeSW,BridgePillarFlag::EdgeNE,BridgePillarFlag::EdgeNW,BridgePillarFlag::EdgeSE};
