@@ -1752,6 +1752,30 @@ static void DrawTile_Road(TileInfo *ti)
 			const RoadTypeInfo *road_rti = road_rt == INVALID_ROADTYPE ? nullptr : GetRoadTypeInfo(road_rt);
 			const RoadTypeInfo *tram_rti = tram_rt == INVALID_ROADTYPE ? nullptr : GetRoadTypeInfo(tram_rt);
 
+			/* Standard flat crossings: road and railway share a flush deck.
+			 * Warning posts preserve the actual crossing barred state. */
+			const auto railtype=GetRailType(ti->tile);
+			const bool standard=ti->tileh==SLOPE_FLAT && road_rt==ROADTYPE_ROAD && road_rti!=nullptr &&
+				!road_rti->UsesOverlay() && tram_rt==INVALID_ROADTYPE &&
+				(railtype==RAILTYPE_RAIL || railtype==RAILTYPE_ELECTRIC) && !rti->UsesOverlay();
+			const auto roadside=GetRoadside(ti->tile);
+			const uint8_t background=DrawRoadAsSnowOrDesert(IsOnSnowOrDesert(ti->tile),roadside)?
+				(_settings_game.game_creation.landscape==LandscapeType::Tropic?4:3):roadside==Roadside::Barren?1:roadside==Roadside::Grass?0:2;
+			const uint8_t track=axis==Axis::X?1:2;
+			const uint8_t reserved=_game_mode!=GameMode::Menu && _settings_client.gui.show_track_reservation && HasCrossingReservation(ti->tile)?track:0;
+			if(standard && AddIsometricNetwork(ti,IsometricSurface::Crossing,track,background,reserved)) {
+				const bool barred=IsCrossingBarred(ti->tile);
+				if(!IsInvisibilitySet(TransparencyOption::Catenary) && !IsTransparencySet(TransparencyOption::Catenary)) {
+					const uint8_t colour=barred?164:86;
+					const SpriteBounds first=axis==Axis::X?SpriteBounds{{1,2,0},{1,1,6},{}}:SpriteBounds{{2,1,0},{1,1,6},{}};
+					const SpriteBounds second=axis==Axis::X?SpriteBounds{{14,13,0},{1,1,6},{}}:SpriteBounds{{13,14,0},{1,1,6},{}};
+					AddIsometricAsset(ti->x,ti->y,ti->z,first,IsometricAssetKind::CrossingGate,colour);
+					AddIsometricAsset(ti->x,ti->y,ti->z,second,IsometricAssetKind::CrossingGate,colour);
+				}
+				if(HasRailCatenaryDrawn(railtype))DrawRailCatenary(ti);
+				blocked_pillars={BridgePillarFlag::EdgeSW,BridgePillarFlag::EdgeNE,BridgePillarFlag::EdgeNW,BridgePillarFlag::EdgeSE};
+				break;
+			}
 			PaletteID pal = PAL_NONE;
 
 			/* Draw base ground */
