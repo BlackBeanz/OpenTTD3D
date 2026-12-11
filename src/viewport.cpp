@@ -2639,7 +2639,18 @@ static void DrawIsometricModel(const ParentSpriteToDraw &ps, const IsometricMode
 		return;
 	}
 	if(model.kind==IsometricAssetKind::CrossingGate) {
-		/* Independent roadside warning posts never span the vehicle lane. */
+		if(model.direction==1) {
+			const bool along_x=x1-x0>=y1-y0;
+			const int len=along_x?x1-x0:y1-y0;
+			for(int u=0;u<len;u+=2) {
+				const int end=std::min(len,u+2);
+				const uint8_t col=(u/2)%2?13:164;
+				if(along_x)DrawMeshBox(x0+u,y0,z0,x0+end,y1,z1,col,col,col);
+				else DrawMeshBox(x0,y0+u,z0,x1,y0+end,z1,col,col,col);
+			}
+			return;
+		}
+		/* Independent roadside warning posts. */
 		const int head=std::max(z0+1,z1-2);
 		DrawMeshBox(x0,y0,z0,x1,y1,head,8,9,10,MaterialSurface::Metal);
 		DrawMeshBox(x0,y0,head,x1,y1,z1,3,4,model.material,MaterialSurface::PaintedMetal);
