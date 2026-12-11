@@ -231,7 +231,7 @@ bool IsometricMeshEnabled()
 {
 	/* Read once; this is a client-side visual option, not simulation state. */
 	static const bool enabled = std::getenv("OPENTTD_CLASSIC_GRAPHICS") == nullptr;
-	return enabled;
+	return enabled && _settings_client.gui.isometric_meshes;
 }
 
 /* A lower-looking mesh projection preserves native tile anchors. Static
@@ -278,7 +278,7 @@ static constexpr int SHADOW_PADDING = 4 * TILE_SIZE * ZOOM_BASE;
 static int IsometricLightPhase()
 {
 	static const bool fixed = std::getenv("OPENTTD_STATIC_LIGHTING") != nullptr;
-	if (fixed || _game_mode != GameMode::Normal) return 24;
+	if (fixed || !_settings_client.gui.isometric_daynight || _game_mode != GameMode::Normal) return 24;
 	return static_cast<int>((TimerGameTick::counter % VISUAL_DAY_TICKS) * VISUAL_PHASES / VISUAL_DAY_TICKS + 16) % VISUAL_PHASES;
 }
 
@@ -309,13 +309,13 @@ static IsometricLighting GetIsometricLighting()
 static bool IsometricNightLightsEnabled()
 {
 	static const bool disabled=std::getenv("OPENTTD_NO_NIGHT_LIGHTS")!=nullptr;
-	return !disabled && GetIsometricLighting().sunlight<0.12;
+	return !disabled && _settings_client.gui.isometric_night_lights && GetIsometricLighting().sunlight<0.12;
 }
 
 static bool IsometricShadowsEnabled(ZoomLevel zoom)
 {
 	static const bool disabled = std::getenv("OPENTTD_NO_SHADOWS") != nullptr;
-	return IsometricMeshEnabled() && !disabled && zoom <= ZoomLevel::Out4x;
+	return IsometricMeshEnabled() && !disabled && _settings_client.gui.isometric_shadows && zoom <= ZoomLevel::Out4x;
 }
 
 void UpdateIsometricLighting()
@@ -2097,7 +2097,7 @@ static bool IsometricGpuEnabled()
 {
 #if defined(_WIN32) && defined(_MSC_VER)
 	static const bool disabled=std::getenv("OPENTTD_CPU_MESH")!=nullptr;
-	return !disabled && !_isometric_gpu_failed && _cur_dpi->zoom<=ZoomLevel::Normal &&
+	return !disabled && _settings_client.gui.isometric_gpu && !_isometric_gpu_failed && _cur_dpi->zoom<=ZoomLevel::Normal &&
 		BlitterFactory::GetCurrentBlitter()->GetScreenDepth()==32;
 #else
 	return false;
@@ -2114,7 +2114,7 @@ static void PrepareViewportShadowMap()
 	const int phase=IsometricLightPhase();
 	const double angle=(phase-12)*6.283185307179586/VISUAL_PHASES;
 	const IsometricGpuLight light{float(IsometricSunX(angle)),float(ISOMETRIC_SUN_Y),float(std::max(0.12,std::sin(angle))),float(std::sin(angle))};
-	if(!disabled && IsometricGpuEnabled() && IsometricShadowsEnabled(_cur_dpi->zoom) && light.sun>.12f) {
+	if(!disabled && _settings_client.gui.isometric_gpu_shadows && IsometricGpuEnabled() && IsometricShadowsEnabled(_cur_dpi->zoom) && light.sun>.12f) {
 		using V=IsometricShadowVertex;
 		auto tri=[&](V a,V b,V c){vertices.insert(vertices.end(),{a,b,c});};
 		auto quad=[&](V a,V b,V c,V d){tri(a,b,c);tri(a,c,d);};
@@ -2320,7 +2320,7 @@ static void DrawMeshFace(const std::array<MeshVertex,N> &original,uint8_t colour
 static bool IsometricDetailedModels()
 {
 	static const bool simple=std::getenv("OPENTTD_SIMPLE_MODELS")!=nullptr;
-	return !simple && _cur_dpi->zoom<=ZoomLevel::Normal;
+	return !simple && _settings_client.gui.isometric_detail && _cur_dpi->zoom<=ZoomLevel::Normal;
 }
 
 /** Chamfered eight-sided cross section, integer world coordinates.
