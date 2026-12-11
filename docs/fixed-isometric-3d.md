@@ -353,3 +353,48 @@ unverified. Check GPU initialization with `-d driver=1`; compare the same
 save with GPU shadows enabled/disabled. Inspect adjacent buildings at
 dawn/noon/dusk, shore water, railway curves and junctions, signals changing
 state, locomotive/wagon alignment, bridge railing order and CPU fallback.
+
+
+## Phase 10 — infrastructure coverage, native graphics options and profiling
+
+The Phase 9 railway hotfix removed the unconditional fallback caused by
+the default enabled reservation visualization. Actual native reserved
+track bits tint the corresponding mesh rails. Flat standard electric
+rail and basic platforms are eligible, with native catenary preserved.
+
+Phase 10 extends mesh roads and the four built-in rail types onto planar,
+foundation-free slopes. Mesh vertices use the same shared corner heights
+and interpolate along the plane. Conventional and electrified rails retain
+the steel/sleeper/ballast layout; monorail uses a central beam and maglev
+uses paired guideways. Snow and desert use appropriate ground materials.
+This is a procedural approximation of the original future-rail styles.
+Nonplanar, inclined/leveled foundation, half-tile, custom-overlay, tram,
+crossing, tunnel and other specialized cases retain native rendering.
+Advanced stations and future-rail bridges/depots have not been converted.
+
+Seven client-only settings appear under Settings > Graphics, with default
+true values and immediate full-screen redraw: 3D world geometry, hardware
+3D rendering, detailed 3D models, visual day/night, projected shadows,
+GPU model shadows and nighttime illumination. They are stored in the
+client configuration rather than the save or network state. Existing
+environment overrides take precedence; restart without them if a toggle
+appears ineffective. Texture resolution is still a launch-time option.
+
+Rendering optimizations reject offscreen faces before UV calculation,
+CPU rasterization or GPU submission, without rejecting shadow capture.
+The CPU triangle loop increments affine edge equations instead of
+recomputing them per pixel. With OPENTTD_GPU_STATS=1 the hardware backend
+now reports cumulative upload, readback wait and composition times and
+pixel/batch counts. Readback wait includes synchronization with queued GPU
+work; it is not an isolated GPU timestamp. Direct presentation and
+persistent world chunk mesh storage remain pending.
+
+Validation: source consistency across settings, language definitions,
+renderer and rail/road hooks and independent edge/plane arithmetic checks
+passed (7,253 assertions). Windows compilation, settings generation,
+language pack loading, visual verification and performance measurement
+remain pending. Rebuild language_files after pulling and make sure the
+updated lang directory is beside the executable. Test live toggles,
+reserved/unreserved conventional tracks, electric rail, planar slopes,
+monorail and maglev, snow/desert, native foundation fallback and the
+classic renderer. Compare GPU stats using the same scene and zoom.
