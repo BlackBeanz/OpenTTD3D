@@ -13,6 +13,7 @@
 #include "debug.h"
 #include <cstdlib>
 #include <cstring>
+#include <chrono>
 #include <bit>
 #include <vector>
 #include <windows.h>
@@ -191,6 +192,8 @@ class MeshDevice {
 	std::vector<IsometricGpuVertex> normalized;
 	size_t cache_bytes=0;
 	uint64_t cache_hits=0,cache_misses=0;
+	uint64_t readback_count=0,readback_pixels=0;
+	double readback_ms=0,upload_ms=0,composite_ms=0;
 
 	static uint64_t HashWord(uint64_t h,uint32_t value)
 	{
@@ -455,10 +458,13 @@ public:
 			}
 			++cache_misses;
 		}
+		using Clock=std::chrono::steady_clock;
+		const auto upload_start=Clock::now();
 		if(!Resources(w,h,static_cast<UINT>(verts.size())))return false;
 		D3D11_MAPPED_SUBRESOURCE mapped{};
 		if (FAILED(ctx->Map(vb.Get(),0,D3D11_MAP_WRITE_DISCARD,0,&mapped))) return false;
 		std::memcpy(mapped.pData,verts.data(),verts.size_bytes());ctx->Unmap(vb.Get(),0);
+		upload_ms+=std::chrono::duration<double,std::milli>(Clock::now()-upload_start).count();
 		std::array<std::array<float,4>,256> palette{};
 		for (size_t i=0;i<palette.size();++i) {
 			const auto c=_cur_palette.palette[i];palette[i]={c.r/255.f,c.g/255.f,c.b/255.f,1};
@@ -485,12 +491,17 @@ public:
 		ctx->Draw(static_cast<UINT>(verts.size()),0);
 		ctx->OMSetRenderTargets(0,nullptr,nullptr);
 		const D3D11_BOX box{0,0,0,w,h,1};
+		const auto readback_start=Clock::now();
 		ctx->CopySubresourceRegion(staging.Get(),0,0,0,0,target.Get(),0,&box);
 		if (FAILED(ctx->Map(staging.Get(),0,D3D11_MAP_READ,0,&mapped))) { ready=false;return false; }
 		/* Copy only on a miss. Cached runs avoid command submission, shader
 		 * execution and the GPU/CPU synchronization entirely. */
 		static_assert(sizeof(Colour)==4);
+		readback_ms+=std::chrono::duration<double,std::milli>(Clock::now()-readback_start).count();
+		++readback_count;readback_pixels+=uint64_t(w)*h;
+		const auto composite_start=Clock::now();
 		Composite(dpi,x0,y0,w,h,mapped.pData,mapped.RowPitch);
+		composite_ms+=std::chrono::duration<double,std::milli>(Clock::now()-composite_start).count();
 		if(cacheable) {
 			while(!cache.empty() && (cache.size()>=CACHE_ENTRIES || cache_bytes+estimated>CACHE_LIMIT)) {
 				cache_bytes-=cache.front().Bytes();cache.erase(cache.begin());
@@ -504,6 +515,8 @@ public:
 			ReportCache();
 		}
 		ctx->Unmap(staging.Get(),0);
+		static const bool stats=std::getenv("OPENTTD_GPU_STATS")!=nullptr;
+		if(stats && readback_count%120==0)Debug(Facility::Driver,Severity::Error,"Isometric GPU transfer totals: batches={} pixels={} upload_ms={:.2f} readback_wait_ms={:.2f} composite_ms={:.2f}",readback_count,readback_pixels,upload_ms,readback_ms,composite_ms);
 		return true;
 	}
 };
