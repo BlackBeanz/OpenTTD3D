@@ -2001,7 +2001,13 @@ static void DrawTexturedTriangle(std::array<Point, 3> p, std::array<Point, 3> uv
 	const int y1 = std::min(dp.height, std::max({p[0].y, p[1].y, p[2].y}) / 2 + 1);
 	if (x0 >= x1 || y0 >= y1) return;
 	auto *blitter = BlitterFactory::GetCurrentBlitter();
-	for (int y = y0; y < y1; ++y) {
+	/* Edge equations are affine: advance by additions instead of
+	 * recomputing six integer products for every covered pixel. */
+	const int64_t step0=-2ll*(p[2].y-p[1].y),step1=-2ll*(p[0].y-p[2].y),step2=-2ll*(p[1].y-p[0].y);
+	const int64_t row0=2ll*(p[2].x-p[1].x),row1=2ll*(p[0].x-p[2].x),row2=2ll*(p[1].x-p[0].x);
+	int64_t first0=edge(p[1],p[2],x0*2+1,y0*2+1),first1=edge(p[2],p[0],x0*2+1,y0*2+1),first2=edge(p[0],p[1],x0*2+1,y0*2+1);
+	for (int y = y0; y < y1; ++y,first0+=row0,first1+=row1,first2+=row2) {
+		int64_t w0=first0,w1=first1,w2=first2;
 		int run_x = x0, run_colour = -1;
 		auto flush = [&](int end) {
 			/* Base-colour spans are already covered by the solid polygon. */
@@ -2013,11 +2019,7 @@ static void DrawTexturedTriangle(std::array<Point, 3> p, std::array<Point, 3> uv
 				blitter->DrawRect(dst,end-run_x,1,PixelColour{static_cast<uint8_t>(run_colour)});
 			}
 		};
-		for (int x = x0; x < x1; ++x) {
-			const int px = x * 2 + 1, py = y * 2 + 1;
-			const int64_t w0 = edge(p[1], p[2], px, py);
-			const int64_t w1 = edge(p[2], p[0], px, py);
-			const int64_t w2 = edge(p[0], p[1], px, py);
+		for (int x = x0; x < x1; ++x,w0+=step0,w1+=step1,w2+=step2) {
 			int colour = -1;
 			if (w0 >= 0 && w1 >= 0 && w2 >= 0) {
 				const auto u = static_cast<size_t>(((w0 * uv[0].x + w1 * uv[1].x + w2 * uv[2].x) / area)%CPU_MATERIAL_SIDE);
@@ -2286,6 +2288,18 @@ static void DrawMeshFace(const std::array<MeshVertex,N> &original,uint8_t colour
 		if constexpr(N==4){push(0);push(2);push(3);}
 		return;
 	}
+	/* Collection extends beyond the clip to find shadow casters. Reject
+	 * invisible faces before UV setup, rasterization or GPU upload. Shadow
+	 * capture above intentionally bypasses this camera-space test. */
+	Point minp=RemapCoords(vertices[0].x,vertices[0].y,vertices[0].z),maxp=minp;
+	for(size_t i=1;i<N;++i) {
+		const auto p=RemapCoords(vertices[i].x,vertices[i].y,vertices[i].z);
+		minp.x=std::min(minp.x,p.x);minp.y=std::min(minp.y,p.y);
+		maxp.x=std::max(maxp.x,p.x);maxp.y=std::max(maxp.y,p.y);
+	}
+	const int margin=ScaleByZoom(1,_cur_dpi->zoom);
+	if(maxp.x<_cur_dpi->left-margin || maxp.y<_cur_dpi->top-margin ||
+		minp.x>_cur_dpi->left+_cur_dpi->width+margin || minp.y>_cur_dpi->top+_cur_dpi->height+margin)return;
 	std::array<Point,N> uv{};
 	if (_mesh_ground_uv) {
 		/* Natural terrain repeats over two tiles, reducing the obvious diamond
