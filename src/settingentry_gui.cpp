@@ -594,6 +594,13 @@ SettingsContainer &GetSettingsTree()
 			graphics->Add(new SettingEntry("gui.smallmap_land_colour"));
 			graphics->Add(new SettingEntry("gui.linkgraph_colours"));
 			graphics->Add(new SettingEntry("gui.graph_line_thickness"));
+			graphics->Add(new SettingEntry("gui.isometric_meshes"));
+			graphics->Add(new SettingEntry("gui.isometric_gpu"));
+			graphics->Add(new SettingEntry("gui.isometric_detail"));
+			graphics->Add(new SettingEntry("gui.isometric_daynight"));
+			graphics->Add(new SettingEntry("gui.isometric_shadows"));
+			graphics->Add(new SettingEntry("gui.isometric_gpu_shadows"));
+			graphics->Add(new SettingEntry("gui.isometric_night_lights"));
 		}
 
 		SettingsPage *sound = main->Add(new SettingsPage(STR_CONFIG_SETTING_SOUND));
