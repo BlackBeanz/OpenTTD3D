@@ -1427,7 +1427,18 @@ static void DrawTile_TunnelBridge(TileInfo *ti)
 
 		if (railtype_overlay != 0 && !catenary) StartSpriteCombine();
 
-		AddSortableSpriteToDraw(image + 1, PAL_NONE, *ti, roof_bounds[tunnelbridge_direction], false);
+		/* Preserve the native recessed entrance, track/road bed and helper
+		 * sorting boxes. Replace the foreground cap only for visible-facing
+		 * standard portals, where the original rear sprite supplies the opening. */
+		const bool standard_portal=!catenary && railtype_overlay==0 &&
+			!HasTunnelBridgeSnowOrDesert(ti->tile) &&
+			(tunnelbridge_direction==DiagDirection::NE || tunnelbridge_direction==DiagDirection::NW) &&
+			(transport_type==TransportType::Rail ?
+				(GetRailType(ti->tile)==RAILTYPE_RAIL && !GetRailTypeInfo(GetRailType(ti->tile))->UsesOverlay()):
+				(GetRoadTypeRoad(ti->tile)==ROADTYPE_ROAD && GetRoadTypeTram(ti->tile)==INVALID_ROADTYPE &&
+				!GetRoadTypeInfo(ROADTYPE_ROAD)->UsesOverlay()));
+		if(!standard_portal || !AddIsometricAsset(ti->x,ti->y,ti->z,roof_bounds[tunnelbridge_direction],IsometricAssetKind::TunnelCap))
+			AddSortableSpriteToDraw(image + 1, PAL_NONE, *ti, roof_bounds[tunnelbridge_direction], false);
 		/* Draw railtype tunnel portal overlay if defined. */
 		if (railtype_overlay != 0) AddSortableSpriteToDraw(railtype_overlay + to_underlying(tunnelbridge_direction), PAL_NONE, *ti, roof_bounds[tunnelbridge_direction], false);
 
