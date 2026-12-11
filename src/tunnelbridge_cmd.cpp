@@ -1437,7 +1437,7 @@ static void DrawTile_TunnelBridge(TileInfo *ti)
 				(GetRailType(ti->tile)==RAILTYPE_RAIL && !GetRailTypeInfo(GetRailType(ti->tile))->UsesOverlay()):
 				(GetRoadTypeRoad(ti->tile)==ROADTYPE_ROAD && GetRoadTypeTram(ti->tile)==INVALID_ROADTYPE &&
 				!GetRoadTypeInfo(ROADTYPE_ROAD)->UsesOverlay()));
-		if(!standard_portal || !AddIsometricAsset(ti->x,ti->y,ti->z,roof_bounds[tunnelbridge_direction],IsometricAssetKind::TunnelCap))
+		if(!standard_portal || !AddIsometricAsset(ti->x,ti->y,ti->z,roof_bounds[tunnelbridge_direction],IsometricAssetKind::TunnelCap,0,to_underlying(tunnelbridge_direction)))
 			AddSortableSpriteToDraw(image + 1, PAL_NONE, *ti, roof_bounds[tunnelbridge_direction], false);
 		/* Draw railtype tunnel portal overlay if defined. */
 		if (railtype_overlay != 0) AddSortableSpriteToDraw(railtype_overlay + to_underlying(tunnelbridge_direction), PAL_NONE, *ti, roof_bounds[tunnelbridge_direction], false);
