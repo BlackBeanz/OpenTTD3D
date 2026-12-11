@@ -53,8 +53,8 @@ void OffsetGroundSprite(int x, int y);
 /** Fixed-isometric procedural mesh viewport (client-side only). */
 bool IsometricMeshEnabled();
 void UpdateIsometricLighting();
-enum class IsometricSurface : uint8_t { Rough = 4, Rock, Sand, Snow, Field, RoadX, RoadY, RailX, RailY, UrbanRoadX, UrbanRoadY, BareRoadX, BareRoadY, BareRailX, BareRailY, Sea, Canal, River, RoadNetwork, RailNetwork, StationTrack };
-enum class IsometricAssetKind : uint8_t { House, Tree, Industry, Train, RoadVehicle, Ship, Aircraft, Platform, BridgeDeck, BridgeRailDeck, BridgeRailing, Buoy, DepotWall, DepotRoof, TerrainRock, TerrainGrass, StreetLamp, SteamLocomotive, PassengerCoach, FreightWagon, Bus, RailSignal };
+enum class IsometricSurface : uint8_t { Rough = 4, Rock, Sand, Snow, Field, RoadX, RoadY, RailX, RailY, UrbanRoadX, UrbanRoadY, BareRoadX, BareRoadY, BareRailX, BareRailY, Sea, Canal, River, RoadNetwork, RailNetwork, StationTrack, Crossing };
+enum class IsometricAssetKind : uint8_t { House, Tree, Industry, Train, RoadVehicle, Ship, Aircraft, Platform, BridgeDeck, BridgeRailDeck, BridgeRailing, Buoy, DepotWall, DepotRoof, TerrainRock, TerrainGrass, StreetLamp, SteamLocomotive, PassengerCoach, FreightWagon, Bus, RailSignal, StationBuilding, StationColumn, StationCanopy, CrossingGate, TunnelCap, StopStructure, DockPier };
 enum class IsometricIndustryForm : uint8_t { Generic, Mine, Power, Timber, Refinery, Factory, Farm, Civic, Water };
 bool IsometricPlanarSurface(const struct TileInfo *ti);
 bool AddIsometricGround(const struct TileInfo *ti, uint8_t density);
