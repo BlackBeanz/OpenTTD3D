@@ -1834,6 +1834,20 @@ STR_CONFIG_SETTING_DEFAULT_RAIL_ROAD_TYPE_MOST_USED             :Most used
 
 STR_CONFIG_SETTING_SHOW_TRACK_RESERVATION                       :Show path reservations for tracks: {STRING2}
 STR_CONFIG_SETTING_SHOW_TRACK_RESERVATION_HELPTEXT              :Give reserved tracks a different colour to assist in problems with trains refusing to enter path-based blocks
+STR_CONFIG_SETTING_ISOMETRIC_MESHES :3D world geometry: {STRING2}
+STR_CONFIG_SETTING_ISOMETRIC_MESHES_HELPTEXT :Replace eligible world sprites with procedural 3D models. Custom and unsupported layouts retain their original graphics.
+STR_CONFIG_SETTING_ISOMETRIC_GPU :Hardware 3D rendering: {STRING2}
+STR_CONFIG_SETTING_ISOMETRIC_GPU_HELPTEXT :Use the experimental Direct3D 11 mesh renderer where supported. Otherwise use software rendering.
+STR_CONFIG_SETTING_ISOMETRIC_DETAIL :Detailed 3D models: {STRING2}
+STR_CONFIG_SETTING_ISOMETRIC_DETAIL_HELPTEXT :Use more detailed scenery, vehicles and infrastructure at close zoom levels.
+STR_CONFIG_SETTING_ISOMETRIC_DAYNIGHT :Visual day and night: {STRING2}
+STR_CONFIG_SETTING_ISOMETRIC_DAYNIGHT_HELPTEXT :Cycle sunlight and world colours using the simulation clock. Disable for permanent midday.
+STR_CONFIG_SETTING_ISOMETRIC_SHADOWS :3D projected shadows: {STRING2}
+STR_CONFIG_SETTING_ISOMETRIC_SHADOWS_HELPTEXT :Display projected shadows on the world surface.
+STR_CONFIG_SETTING_ISOMETRIC_GPU_SHADOWS :GPU model shadows: {STRING2}
+STR_CONFIG_SETTING_ISOMETRIC_GPU_SHADOWS_HELPTEXT :Enable the experimental directional shadow map for hardware-rendered models.
+STR_CONFIG_SETTING_ISOMETRIC_NIGHT_LIGHTS :Nighttime illumination: {STRING2}
+STR_CONFIG_SETTING_ISOMETRIC_NIGHT_LIGHTS_HELPTEXT :Display illuminated windows and roadside lamp pools after dusk.
 
 STR_CONFIG_SETTING_PERSISTENT_BUILDINGTOOLS                     :Keep building tools active after usage: {STRING2}
 STR_CONFIG_SETTING_PERSISTENT_BUILDINGTOOLS_HELPTEXT            :Keep the building tools for bridges, tunnels, etc. open after use
