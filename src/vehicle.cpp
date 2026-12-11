@@ -1139,12 +1139,13 @@ static void DoDrawVehicle(const Vehicle *v)
 	/* Render oriented original vehicle meshes; helicopter rotors, aircraft shadows,
 	 * effects, crashes and custom NewGRF vehicles retain native sprites. */
 	const bool plane = v->type == VehicleType::Aircraft && v->subtype == AIR_AIRCRAFT;
-	if ((v->type == VehicleType::Train || v->type == VehicleType::Road || v->type == VehicleType::Ship || plane) &&
+	const bool helicopter=v->type==VehicleType::Aircraft && v->subtype==AIR_HELICOPTER;
+	if ((v->type == VehicleType::Train || v->type == VehicleType::Road || v->type == VehicleType::Ship || plane || helicopter) &&
 			!shadowed && !v->vehstatus.Test(VehState::Crashed) && v->GetGRF() == nullptr &&
 			v->direction != Direction::Invalid && Company::IsValidID(v->owner)) {
 		static constexpr std::array<uint8_t, 16> colours{146, 94, 47, 51, 163, 151, 86, 98, 149, 38, 133, 139, 187, 109, 9, 13};
 		auto kind = v->type == VehicleType::Train ? IsometricAssetKind::Train :
-			v->type == VehicleType::Road ? IsometricAssetKind::RoadVehicle : plane ? IsometricAssetKind::Aircraft : IsometricAssetKind::Ship;
+			v->type == VehicleType::Road ? IsometricAssetKind::RoadVehicle : plane ? IsometricAssetKind::Aircraft : helicopter ? IsometricAssetKind::Helicopter : IsometricAssetKind::Ship;
 		if(v->type==VehicleType::Train) {
 			const auto &info=v->GetEngine()->VehInfo<RailVehicleInfo>();
 			if(info.railveh_type==RailVehicleType::Wagon) {
@@ -1156,7 +1157,7 @@ static void DoDrawVehicle(const Vehicle *v)
 		}
 		const auto colour = colours[to_underlying(Company::Get(v->owner)->colour)];
 		/* Plane sprites have deliberately tiny ground bounds; keep a modest centered mesh. */
-		const SpriteBounds bounds = plane ? SpriteBounds{{-5,-5,0},{10,10,5},{}} : v->bounds;
+		const SpriteBounds bounds = plane ? SpriteBounds{{-5,-5,0},{10,10,5},{}} : helicopter ? SpriteBounds{{-4,-4,0},{8,8,4},{}} : v->bounds;
 		if (AddIsometricAsset(v->x_pos, v->y_pos, v->z_pos, bounds, kind, colour, to_underlying(v->direction))) return;
 	}
 
