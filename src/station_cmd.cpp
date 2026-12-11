@@ -3362,13 +3362,14 @@ static void DrawTile_Station(TileInfo *ti)
 
 	/* Original flat platform layouts: geometry preserves the track corridor.
 	 * Custom, covered and special layouts still use their authored sprites. */
-	const bool mesh_platform = IsRailStation(ti->tile) && gfx < 2 && statspec == nullptr && !IsCustomStationSpecIndex(ti->tile) &&
-		ti->tileh == SLOPE_FLAT && (GetRailType(ti->tile) == RAILTYPE_RAIL || GetRailType(ti->tile) == RAILTYPE_ELECTRIC) &&
+	const bool mesh_platform = IsRailStation(ti->tile) && gfx < 8 && statspec == nullptr && !IsCustomStationSpecIndex(ti->tile) &&
+		ti->tileh == SLOPE_FLAT && (GetRailType(ti->tile) == RAILTYPE_RAIL || GetRailType(ti->tile) == RAILTYPE_ELECTRIC || GetRailType(ti->tile)==RAILTYPE_MONO || GetRailType(ti->tile)==RAILTYPE_MAGLEV) &&
 		rti != nullptr && !rti->UsesOverlay() && !IsTransparencySet(TransparencyOption::Buildings);
 	const uint8_t mesh_track=mesh_platform ? (GetRailStationAxis(ti->tile)==Axis::X?1:2) : 0;
 	const uint8_t mesh_reserved=mesh_platform && _game_mode!=GameMode::Menu && _settings_client.gui.show_track_reservation &&
 		HasStationReservation(ti->tile) ? mesh_track : 0;
-	if (mesh_platform && AddIsometricNetwork(ti,IsometricSurface::StationTrack,mesh_track,2,mesh_reserved)) {
+	const uint8_t mesh_style=mesh_platform?(GetRailType(ti->tile)==RAILTYPE_MONO?1:GetRailType(ti->tile)==RAILTYPE_MAGLEV?2:0):0;
+	if (mesh_platform && AddIsometricNetwork(ti,IsometricSurface::StationTrack,mesh_track,2,mesh_reserved,mesh_style)) {
 		if (!IsInvisibilitySet(TransparencyOption::Buildings)) {
 			const bool axis_x = GetRailStationAxis(ti->tile) == Axis::X;
 			if (axis_x) {
@@ -3377,6 +3378,18 @@ static void DrawTile_Station(TileInfo *ti)
 			} else {
 				AddIsometricAsset(ti->x,ti->y,ti->z,{{0,0,0},{4,16,2},{}},IsometricAssetKind::Platform);
 				AddIsometricAsset(ti->x,ti->y,ti->z,{{12,0,0},{4,16,2},{}},IsometricAssetKind::Platform);
+			}
+			/* Preserve the central 8-unit clearance and sort each canopy
+			 * column and roof independently of passing trains. */
+			if(gfx==2 || gfx==3) {
+				const SpriteBounds building=axis_x?SpriteBounds{{0,0,2},{16,4,13},{}}:SpriteBounds{{0,0,2},{4,16,13},{}};
+				AddIsometricAsset(ti->x,ti->y,ti->z,building,IsometricAssetKind::StationBuilding);
+			}else if(gfx>=4) {
+				for(int u:{1,13})for(int v:{1,13}) {
+					const SpriteBounds column{{static_cast<int8_t>(u),static_cast<int8_t>(v),2},{1,1,14},{}};
+					AddIsometricAsset(ti->x,ti->y,ti->z,column,IsometricAssetKind::StationColumn);
+				}
+				AddIsometricAsset(ti->x,ti->y,ti->z,{{0,0,16},{16,16,10},{}},IsometricAssetKind::StationCanopy,0,axis_x?0:1);
 			}
 		}
 		if(HasRailCatenaryDrawn(GetRailType(ti->tile)))DrawRailCatenary(ti);
@@ -3542,7 +3555,26 @@ static void DrawTile_Station(TileInfo *ti)
 	const bool mesh_buoy = IsBuoy(ti->tile) && GetCanalSprite(CanalFeature::Buoy,ti->tile) == 0 &&
 		!IsInvisibilitySet(TransparencyOption::Buildings) && !IsTransparencySet(TransparencyOption::Buildings) &&
 		AddIsometricAsset(ti->x,ti->y,ti->z,{{6,6,0},{4,4,5},{}},IsometricAssetKind::Buoy);
-	if (!mesh_buoy && !mesh_terminal) DrawRailTileSeq(ti, t, TransparencyOption::Buildings, total_offset, relocation, palette);
+	bool mesh_stop=false,mesh_dock=false;
+	if(IsometricMeshEnabled() && ti->tileh==SLOPE_FLAT && t!=nullptr &&
+			!IsInvisibilitySet(TransparencyOption::Buildings) && !IsTransparencySet(TransparencyOption::Buildings)) {
+		/* Use native per-part bounds so bay entrances remain unobstructed.
+		 * Custom road stops and all their sprite layouts stay untouched. */
+		if(IsAnyRoadStop(ti->tile) && !IsRoadWaypointTile(ti->tile) && !IsDriveThroughStopTile(ti->tile) &&
+				GetRoadStopSpec(ti->tile)==nullptr && GetRoadTypeRoad(ti->tile)==ROADTYPE_ROAD &&
+				GetRoadTypeTram(ti->tile)==INVALID_ROADTYPE && !GetRoadTypeInfo(ROADTYPE_ROAD)->UsesOverlay()) {
+			const auto seq=t->GetSequence();
+			if(seq.size()==3) {
+				mesh_stop=std::all_of(seq.begin(),seq.end(),[](const auto &part){return part.extent.x && part.extent.y && part.extent.z;});
+				if(mesh_stop)for(const auto &part:seq)AddIsometricAsset(ti->x,ti->y,ti->z,part,IsometricAssetKind::StopStructure);
+			}
+		}
+		if(IsDock(ti->tile)) {
+			const auto seq=t->GetSequence();
+			if(seq.size()==1)mesh_dock=AddIsometricAsset(ti->x,ti->y,ti->z,seq.front(),IsometricAssetKind::DockPier);
+		}
+	}
+	if (!mesh_buoy && !mesh_terminal && !mesh_stop && !mesh_dock) DrawRailTileSeq(ti, t, TransparencyOption::Buildings, total_offset, relocation, palette);
 	DrawBridgeMiddle(ti, GetStationBlockedPillars(bridgeable_info, GetStationGfx(ti->tile)));
 }
 
