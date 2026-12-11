@@ -3555,18 +3555,29 @@ static void DrawTile_Station(TileInfo *ti)
 	const bool mesh_buoy = IsBuoy(ti->tile) && GetCanalSprite(CanalFeature::Buoy,ti->tile) == 0 &&
 		!IsInvisibilitySet(TransparencyOption::Buildings) && !IsTransparencySet(TransparencyOption::Buildings) &&
 		AddIsometricAsset(ti->x,ti->y,ti->z,{{6,6,0},{4,4,5},{}},IsometricAssetKind::Buoy);
-	bool mesh_stop=false,mesh_dock=false;
+	bool mesh_stop=false,mesh_dock=false,mesh_hangar=false;
 	if(IsometricMeshEnabled() && ti->tileh==SLOPE_FLAT && t!=nullptr &&
 			!IsInvisibilitySet(TransparencyOption::Buildings) && !IsTransparencySet(TransparencyOption::Buildings)) {
 		/* Use native per-part bounds so bay entrances remain unobstructed.
 		 * Custom road stops and all their sprite layouts stay untouched. */
-		if(IsAnyRoadStop(ti->tile) && !IsRoadWaypointTile(ti->tile) && !IsDriveThroughStopTile(ti->tile) &&
+		if(IsAnyRoadStop(ti->tile) && !IsRoadWaypointTile(ti->tile) &&
 				GetRoadStopSpec(ti->tile)==nullptr && GetRoadTypeRoad(ti->tile)==ROADTYPE_ROAD &&
 				GetRoadTypeTram(ti->tile)==INVALID_ROADTYPE && !GetRoadTypeInfo(ROADTYPE_ROAD)->UsesOverlay()) {
 			const auto seq=t->GetSequence();
-			if(seq.size()==3) {
+			if(seq.size()==(IsDriveThroughStopTile(ti->tile)?2u:3u)) {
 				mesh_stop=std::all_of(seq.begin(),seq.end(),[](const auto &part){return part.extent.x && part.extent.y && part.extent.z;});
 				if(mesh_stop)for(const auto &part:seq)AddIsometricAsset(ti->x,ti->y,ti->z,part,IsometricAssetKind::StopStructure);
+			}
+		}
+		if(IsAirport(ti->tile) && GetAirportGfx(ti->tile)<NEW_AIRPORTTILE_OFFSET &&
+				(gfx==APT_DEPOT_SE || gfx==APT_SMALL_DEPOT_SE)) {
+			const auto seq=t->GetSequence();
+			if(seq.size()==2) {
+				/* Two side walls and an independently sorted roof preserve
+				 * the open aircraft corridor from the native hangar layout. */
+				mesh_hangar=true;
+				for(const auto &part:seq)AddIsometricAsset(ti->x,ti->y,ti->z,part,IsometricAssetKind::StopStructure);
+				AddIsometricAsset(ti->x,ti->y,ti->z,{{0,0,25},{16,16,3},{}},IsometricAssetKind::StationCanopy,0,1);
 			}
 		}
 		if(IsDock(ti->tile)) {
@@ -3574,7 +3585,7 @@ static void DrawTile_Station(TileInfo *ti)
 			if(seq.size()==1)mesh_dock=AddIsometricAsset(ti->x,ti->y,ti->z,seq.front(),IsometricAssetKind::DockPier);
 		}
 	}
-	if (!mesh_buoy && !mesh_terminal && !mesh_stop && !mesh_dock) DrawRailTileSeq(ti, t, TransparencyOption::Buildings, total_offset, relocation, palette);
+	if (!mesh_buoy && !mesh_terminal && !mesh_stop && !mesh_dock && !mesh_hangar) DrawRailTileSeq(ti, t, TransparencyOption::Buildings, total_offset, relocation, palette);
 	DrawBridgeMiddle(ti, GetStationBlockedPillars(bridgeable_info, GetStationGfx(ti->tile)));
 }
 
